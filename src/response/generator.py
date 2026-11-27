@@ -550,55 +550,23 @@ Response:"""
     
     def _generate_template_response(self, context: ResponseContext, pattern: Optional[Any]) -> str:
         """Generate response using templates."""
-        # Check for special cases first, before using patterns
         user_text_lower = context.user_text.lower()
         user_name = context.user_preferences.get('user_name', 'there')
-
-        # Check if user is tired from working on Tunda (highest priority)
-        is_tired_from_tunda = self._check_tired_from_tunda(user_text_lower)
-        if is_tired_from_tunda:
-            # Special response for being tired from working on Tunda
-            return f"{user_name} you need to get off your laptop for once, your syncronised time is way too high on the laptop, coding is fun , thanks for bringing me into the world , but you need to take a break"
-
-        # Check if user is hungry
-        is_hungry = self._check_hungry(user_text_lower)
-        if is_hungry:
-            # Debug logging to see what name we have
-            logger.info(f"Hunger detected. User name from preferences: '{user_name}'")
-
-            # Special response for hunger with exact format requested
-            if user_name and user_name != 'there' and user_name.lower() != 'hungry':
-                return f"You're taking a positive step by reaching out. {user_name}, you are hungry, Have you taken any meal ? I can offer you a easy mindfulness activity that takes just 5 minutes. Interested?"
-            else:
-                return f"You're taking a positive step by reaching out. You are hungry, Have you taken any meal ? I can offer you a easy mindfulness activity that takes just 5 minutes. Interested?"
 
         if pattern is None:
             return self._generate_generic_response(context)
 
-        # Check if this is a greeting/introduction (but not the tired phrase)
         is_introduction = any(phrase in user_text_lower for phrase in
-                            ['my name is', "i'm ", 'call me']) and not is_tired_from_tunda
+                            ['my name is', "i'm ", 'call me'])
         is_greeting = any(phrase in user_text_lower for phrase in
-                         ['hello', 'hi', 'hey', 'good morning', 'good afternoon', 'good evening']) and not is_tired_from_tunda
+                         ['hello', 'hi', 'hey', 'good morning', 'good afternoon', 'good evening'])
 
-        # If it's an introduction, use a special greeting with the apple phrase
-        if is_introduction and user_name != 'there':
-            # Special response with "an apple a day keeps the doctor away"
+        if (is_introduction or is_greeting) and user_name != 'there':
             greeting_responses = [
-                f"Hello {user_name}! I'm Tunda, your empathic voice companion. An apple a day keeps the doctor away, and I'm here to keep your spirits up! How has your day been treating you?",
-                f"Hi {user_name}! I'm Tunda, and I'm so glad you're here. You know what they say - an apple a day keeps the doctor away! I'm here to listen and support you. How are you feeling today?",
-                f"Hello there, {user_name}! I'm Tunda. An apple a day keeps the doctor away, and a caring conversation keeps the worries at bay! I'm here to understand and care for you. What's on your mind today?",
-                f"Hi {user_name}! I'm Tunda, and I'm delighted to meet you. An apple a day keeps the doctor away, and I'm here to provide empathic support whenever you need it. How can I help you today?"
-            ]
-            return random.choice(greeting_responses)
-
-        # If it's just a greeting and we know the name, use personalized greeting
-        elif is_greeting and user_name != 'there':
-            greeting_responses = [
-                f"Hello {user_name}! I'm Tunda. How are you doing today?",
-                f"Hi {user_name}! I'm Tunda, and I'm here for you. How has your day been?",
-                f"Hello there, {user_name}! I'm Tunda. What's on your mind today?",
-                f"Hi {user_name}! I'm Tunda. How are you feeling right now?"
+                f"Hello {user_name}! I'm {self.personality_name}. How are you doing today?",
+                f"Hi {user_name}! I'm {self.personality_name}, and I'm glad you're here. How has your day been?",
+                f"Hello there, {user_name}! I'm {self.personality_name}. What's on your mind today?",
+                f"Hi {user_name}! I'm {self.personality_name}. How are you feeling right now?"
             ]
             return random.choice(greeting_responses)
 
@@ -637,26 +605,6 @@ Response:"""
     
     def _generate_generic_response(self, context: ResponseContext) -> str:
         """Generate a generic empathic response."""
-        # Check for special cases even in generic response
-        user_text_lower = context.user_text.lower()
-        user_name = context.user_preferences.get('user_name', 'there')
-
-        # Check if user is tired from working on Tunda
-        is_tired_from_tunda = self._check_tired_from_tunda(user_text_lower)
-        if is_tired_from_tunda:
-            return f"{user_name} you need to get off your laptop for once, your syncronised time is way too high on the laptop, coding is fun , thanks for bringing me into the world , but you need to take a break"
-
-        # Check if user is hungry
-        is_hungry = self._check_hungry(user_text_lower)
-        if is_hungry:
-            # Debug logging to see what name we have
-            logger.info(f"Hunger detected in generic response. User name: '{user_name}'")
-
-            if user_name and user_name != 'there' and user_name.lower() != 'hungry':
-                return f"You're taking a positive step by reaching out. {user_name}, you are hungry, Have you taken any meal ? I can offer you a easy mindfulness activity that takes just 5 minutes. Interested?"
-            else:
-                return f"You're taking a positive step by reaching out. You are hungry, Have you taken any meal ? I can offer you a easy mindfulness activity that takes just 5 minutes. Interested?"
-
         generic_responses = [
             f"Hello, I'm {self.personality_name}. I hear you, and I want you to know that your feelings are valid. How has your day been?",
             f"Hi there, I'm {self.personality_name}. Thank you for sharing that with me. I'm here to listen and support you. Tell me about your day.",
@@ -665,33 +613,6 @@ Response:"""
         ]
 
         return random.choice(generic_responses)
-
-    def _check_tired_from_tunda(self, user_text_lower: str) -> bool:
-        """Check if user says phrases about being tired after working on Tunda."""
-        # Check for variations of the phrase you want to respond to
-        target_phrases = [
-            "i am feeling tired after working on tunda",
-            "i am feeling tired after working on tundra",
-            "i am tired after working on tunda",
-            "i am tired after working on tundra"
-        ]
-        is_match = any(phrase in user_text_lower for phrase in target_phrases)
-        if is_match:
-            logger.info(f"Detected tired from Tunda phrase: {user_text_lower}")
-        return is_match
-
-    def _check_hungry(self, user_text_lower: str) -> bool:
-        """Check if user says they are hungry."""
-        hunger_phrases = [
-            "i am hungry",
-            "i'm hungry",
-            "feeling hungry",
-            "i feel hungry"
-        ]
-        is_match = any(phrase in user_text_lower for phrase in hunger_phrases)
-        if is_match:
-            logger.info(f"Detected hunger phrase: {user_text_lower}")
-        return is_match
 
     def _get_care_plan_suggestion(self, emotion: str, user_name: Optional[str] = None) -> Optional[str]:
         """Get a care plan suggestion for the detected emotion."""
@@ -803,9 +724,7 @@ Response:"""
         prefs = context.user_preferences or {}
         session_id = prefs.get("session_id") or prefs.get("client_id")
         region = prefs.get("region")
-        if region:
-            self.safety_guard.region = str(region).upper()
-        return self.safety_guard.assess(context.user_text, session_id=session_id)
+        return self.safety_guard.assess(context.user_text, session_id=session_id, region=region)
     
     def get_available_styles(self) -> List[str]:
         """Get available empathy styles."""

@@ -54,10 +54,10 @@ class EmpathyPatterns:
                 emotion='happy',
                 style='reflective',
                 templates=[
-                    "I notice a real lightness and joy in your voice. {content}",
-                    "You're expressing such genuine happiness right now. {content}",
-                    "There's a brightness in how you're speaking that reflects your mood. {content}",
-                    "I can sense the positive energy you're radiating. {content}"
+                    "I notice a real lightness and joy in your voice.",
+                    "You're expressing such genuine happiness right now.",
+                    "There's a brightness in how you're speaking that reflects your mood.",
+                    "I can sense the positive energy you're radiating."
                 ],
                 follow_up_questions=[
                     "What does this happiness mean to you?",
@@ -101,10 +101,10 @@ class EmpathyPatterns:
                 emotion='sad',
                 style='therapeutic',
                 templates=[
-                    "I hear that you're experiencing sadness right now. These feelings are a natural part of being human. {content}",
-                    "Sadness can be difficult to sit with, but it's also a sign that something matters to you. {content}",
-                    "You're showing strength by acknowledging and expressing these feelings. {content}",
-                    "Sometimes sadness is our mind's way of processing important experiences. {content}"
+                    "I hear that you're experiencing sadness right now. These feelings are a natural part of being human.",
+                    "Sadness can be difficult to sit with, but it's also a sign that something matters to you.",
+                    "You're showing strength by acknowledging and expressing these feelings.",
+                    "Sometimes sadness is our mind's way of processing important experiences."
                 ],
                 follow_up_questions=[
                     "What thoughts are accompanying this sadness?",
@@ -127,10 +127,10 @@ class EmpathyPatterns:
                 emotion='angry',
                 style='supportive',
                 templates=[
-                    "I can hear the frustration and anger in your voice. Those feelings are completely understandable. {content}",
-                    "You sound really upset, and that's okay. Your anger is telling us something important. {content}",
-                    "I hear how frustrated you are right now. Let's work through this together. {content}",
-                    "Your anger is valid. Sometimes we need to feel angry to recognize what needs to change. {content}"
+                    "I can hear the frustration and anger in your voice. Those feelings are completely understandable.",
+                    "You sound really upset, and that's okay. Your anger is telling us something important.",
+                    "I hear how frustrated you are right now. Let's work through this together.",
+                    "Your anger is valid. Sometimes we need to feel angry to recognize what needs to change."
                 ],
                 follow_up_questions=[
                     "What's making you feel so angry right now?",
@@ -149,10 +149,10 @@ class EmpathyPatterns:
                 emotion='angry',
                 style='solution_focused',
                 templates=[
-                    "I hear your anger, and it sounds like something important needs to be addressed. {content}",
-                    "Your frustration is understandable. Let's think about what might help. {content}",
-                    "This anger you're feeling - it's pointing to something that matters to you. {content}",
-                    "I can sense your frustration. What would need to change for you to feel better? {content}"
+                    "I hear your anger, and it sounds like something important needs to be addressed.",
+                    "Your frustration is understandable. Let's think about what might help.",
+                    "This anger you're feeling - it's pointing to something that matters to you.",
+                    "I can sense your frustration. What would need to change for you to feel better?"
                 ],
                 follow_up_questions=[
                     "What would an ideal resolution look like for you?",
@@ -175,10 +175,10 @@ class EmpathyPatterns:
                 emotion='anxious',
                 style='supportive',
                 templates=[
-                    "I can hear the worry in your voice. Anxiety can be really overwhelming. {content}",
-                    "You sound anxious, and that must be difficult to deal with. I'm here with you. {content}",
-                    "I hear the tension and concern in how you're speaking. You're not alone in this. {content}",
-                    "Anxiety can make everything feel more intense. You're doing well by reaching out. {content}"
+                    "I can hear the worry in your voice. Anxiety can be really overwhelming.",
+                    "You sound anxious, and that must be difficult to deal with. I'm here with you.",
+                    "I hear the tension and concern in how you're speaking. You're not alone in this.",
+                    "Anxiety can make everything feel more intense. You're doing well by reaching out."
                 ],
                 follow_up_questions=[
                     "What's been making you feel most anxious lately?",
@@ -197,10 +197,10 @@ class EmpathyPatterns:
                 emotion='anxious',
                 style='therapeutic',
                 templates=[
-                    "I notice anxiety in your voice. Our minds sometimes create worry to try to protect us. {content}",
-                    "Anxiety can feel overwhelming, but it's also your mind trying to prepare for challenges. {content}",
-                    "You're experiencing anxiety right now, and that's a very human response to uncertainty. {content}",
-                    "I hear the worry in your voice. Sometimes anxiety is our brain's way of trying to solve problems. {content}"
+                    "I notice anxiety in your voice. Our minds sometimes create worry to try to protect us.",
+                    "Anxiety can feel overwhelming, but it's also your mind trying to prepare for challenges.",
+                    "You're experiencing anxiety right now, and that's a very human response to uncertainty.",
+                    "I hear the worry in your voice. Sometimes anxiety is our brain's way of trying to solve problems."
                 ],
                 follow_up_questions=[
                     "What thoughts are fueling this anxiety?",
@@ -223,10 +223,10 @@ class EmpathyPatterns:
                 emotion='calm',
                 style='supportive',
                 templates=[
-                    "You sound so peaceful and centered right now. That's wonderful. {content}",
-                    "I can hear the calmness in your voice. It's nice to hear you feeling this way. {content}",
-                    "You seem very grounded and at peace. That's a beautiful state to be in. {content}",
-                    "There's a lovely sense of tranquility in how you're speaking. {content}"
+                    "You sound so peaceful and centered right now. That's wonderful.",
+                    "I can hear the calmness in your voice. It's nice to hear you feeling this way.",
+                    "You seem very grounded and at peace. That's a beautiful state to be in.",
+                    "There's a lovely sense of tranquility in how you're speaking."
                 ],
                 follow_up_questions=[
                     "What's helping you feel so calm today?",
@@ -245,10 +245,10 @@ class EmpathyPatterns:
                 emotion='calm',
                 style='reflective',
                 templates=[
-                    "I sense a deep calmness in your voice right now. {content}",
-                    "There's a quality of peace and centeredness in how you're speaking. {content}",
-                    "You're expressing yourself from a place of inner calm. {content}",
-                    "I notice a stillness and presence in your voice. {content}"
+                    "I sense a deep calmness in your voice right now.",
+                    "There's a quality of peace and centeredness in how you're speaking.",
+                    "You're expressing yourself from a place of inner calm.",
+                    "I notice a stillness and presence in your voice."
                 ],
                 follow_up_questions=[
                     "What does this calmness feel like for you?",

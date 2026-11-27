@@ -75,9 +75,6 @@ python main.py
 
 # Web UI — http://localhost:8000
 python app.py
-
-# REST API — http://localhost:8001
-python api_server.py
 ```
 
 In the web UI, the honesty strip states that TUNDA is not a therapist and not emergency care. Prefer **Companion** without Ollama; start Ollama before care profiles.

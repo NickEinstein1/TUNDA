@@ -1,6 +1,5 @@
 """Speech recognition module using OpenAI Whisper."""
 
-import whisper
 import os
 import time
 import numpy as np
@@ -45,6 +44,8 @@ class WhisperRecognizer:
     def _load_model(self):
         """Load the Whisper model."""
         try:
+            import whisper
+
             self.model = whisper.load_model(self.model_name, device=self.device)
             logger.info(f"Whisper model '{self.model_name}' loaded successfully")
         except Exception as e:
@@ -137,7 +138,12 @@ class WhisperRecognizer:
     
     def get_supported_languages(self) -> List[str]:
         """Get list of supported languages."""
-        return list(whisper.tokenizer.LANGUAGES.keys())
+        try:
+            import whisper
+
+            return list(whisper.tokenizer.LANGUAGES.keys())
+        except Exception:
+            return ['en', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ja', 'ko', 'zh']
 
 
 class FasterWhisperRecognizer:

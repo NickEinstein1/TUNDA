@@ -69,7 +69,8 @@ class DeepLearningEmotionDetector:
             # Assuming standard 16000Hz for now as many AS models use it.
             # config.audio.sample_rate should be checked.
             
-            predictions = self.pipeline(audio) # Check if this accepts raw numpy array directly in this version, usually yes
+            sample_rate = int(getattr(config.audio, "sample_rate", 16000) or 16000)
+            predictions = self.pipeline({"array": audio, "sampling_rate": sample_rate})
             
             # predictions is a list of dicts: [{'score': 0.9, 'label': 'neu'}, ...]
             if not predictions:

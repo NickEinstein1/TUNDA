@@ -133,7 +133,33 @@ class VectorMemory:
 
     def retrieve_relevant(self, query: str, limit: int = 3) -> List[Dict[str, Any]]:
         """Retrieve relevant memories for a query."""
-        if not self.enabled or not self.collection:
+        if not self.enabled or not self.collection or not query:
+            return []
+
+        try:
+            results = self.collection.query(
+                query_texts=[query],
+                n_results=limit
+            )
+
+            memories = []
+            documents = results.get("documents") or []
+            metadatas = results.get("metadatas") or []
+            distances = results.get("distances") or []
+            if documents and documents[0]:
+                for i, doc in enumerate(documents[0]):
+                    meta = metadatas[0][i] if metadatas and metadatas[0] else {}
+                    dist = distances[0][i] if distances and distances[0] else 0.0
+                    memories.append({
+                        "text": doc,
+                        "metadata": meta,
+                        "distance": dist,
+                    })
+
+            return memories
+
+        except Exception as e:
+            logger.error(f"Failed to retrieve memories: {e}")
             return []
     
     def _extract_topic(self, text: str) -> str:
@@ -162,7 +188,7 @@ class VectorMemory:
             if count <= self.max_items:
                 return
             target = max(0, self.prune_to)
-            results = self.collection.get(include=["metadatas", "documents", "ids"])
+            results = self.collection.get(include=["metadatas", "documents"])
             ids = results.get("ids", [])
             metas = results.get("metadatas", [])
             if not ids:
@@ -193,28 +219,6 @@ class VectorMemory:
                 logger.info(f"Pruned {len(delete_ids)} memories")
         except Exception as e:
             logger.error(f"Memory pruning failed: {e}")
-            
-        try:
-            results = self.collection.query(
-                query_texts=[query],
-                n_results=limit
-            )
-            
-            memories = []
-            if results["documents"]:
-                for i, doc in enumerate(results["documents"][0]):
-                    meta = results["metadatas"][0][i] if results["metadatas"] else {}
-                    memories.append({
-                        "text": doc,
-                        "metadata": meta,
-                        "distance": results["distances"][0][i] if results["distances"] else 0.0
-                    })
-            
-            return memories
-            
-        except Exception as e:
-            logger.error(f"Failed to retrieve memories: {e}")
-            return []
 
     def clear(self):
         """Clear all memories."""

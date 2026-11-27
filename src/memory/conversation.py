@@ -65,31 +65,64 @@ _FORGET_CUES = re.compile(
 )
 
 
+@dataclass
+class _SharedMemoryState:
+    """Thread-safe shared persistence state across isolated client sessions."""
+    lock: threading.RLock
+    store: EncryptedJsonStore
+    conversations: List[ConversationSession]
+
+
 class ConversationMemory:
     """Manages conversation history and context."""
     
-    def __init__(self, conversation_file: Optional[str] = None, memory_key: Optional[bytes] = None):
+    def __init__(
+        self,
+        conversation_file: Optional[str] = None,
+        memory_key: Optional[bytes] = None,
+        _shared_state: Optional[_SharedMemoryState] = None,
+    ):
         self.config = config.memory
         self.current_session: Optional[ConversationSession] = None
         self.conversation_file = Path(conversation_file or self.config.conversation_file)
-        self.lock = threading.Lock()
         encrypt = bool(getattr(self.config, "encrypt", True))
         require_consent = bool(getattr(self.config, "require_consent", True))
         self.require_consent = require_consent
         self.encrypt_enabled = encrypt
-        key_file = getattr(self.config, "key_file", "data/.memory_key")
-        self._store = EncryptedJsonStore(
-            self.conversation_file,
-            encrypt=encrypt,
-            key=memory_key,
-            key_file=key_file,
+
+        if _shared_state is not None:
+            self._state = _shared_state
+            self.lock = self._state.lock
+            self._store = self._state.store
+        else:
+            lock = threading.RLock()
+            key_file = getattr(self.config, "key_file", "data/.memory_key")
+            store = EncryptedJsonStore(
+                self.conversation_file,
+                encrypt=encrypt,
+                key=memory_key,
+                key_file=key_file,
+            )
+            self.conversation_file.parent.mkdir(parents=True, exist_ok=True)
+            self.lock = lock
+            self._store = store
+            self._state = _SharedMemoryState(lock=lock, store=store, conversations=[])
+            self._state.conversations = self._load_conversations()
+
+    @property
+    def conversations(self) -> List[ConversationSession]:
+        return self._state.conversations
+
+    @conversations.setter
+    def conversations(self, value: List[ConversationSession]) -> None:
+        self._state.conversations = value
+
+    def new_client_view(self) -> "ConversationMemory":
+        """Create an isolated session view sharing the underlying encrypted store."""
+        return ConversationMemory(
+            conversation_file=str(self.conversation_file),
+            _shared_state=self._state,
         )
-        
-        # Ensure data directory exists
-        self.conversation_file.parent.mkdir(parents=True, exist_ok=True)
-        
-        # Load existing conversations
-        self.conversations: List[ConversationSession] = self._load_conversations()
     
     def start_new_session(self, session_id: Optional[str] = None) -> str:
         """Start a new conversation session."""
@@ -194,6 +227,21 @@ class ConversationMemory:
             if self._should_persist_unlocked() and len(self.current_session.turns) % 5 == 0:
                 self._upsert_session_unlocked(self.current_session)
                 self._save_conversations()
+
+    def update_last_turn_response(
+        self,
+        assistant_response: str,
+        empathy_style: str,
+        response_confidence: float,
+    ) -> None:
+        """Thread-safely populate the assistant fields on the most recent turn."""
+        with self.lock:
+            if not self.current_session or not self.current_session.turns:
+                return
+            last_turn = self.current_session.turns[-1]
+            last_turn.assistant_response = assistant_response
+            last_turn.empathy_style = empathy_style
+            last_turn.response_confidence = response_confidence
 
     def get_fusion_text_boost(self) -> float:
         """Calibration 0–~0.45: higher means trust words over audio more."""
@@ -463,17 +511,18 @@ class ConversationMemory:
         return recap
 
     def last_persisted_preview(self) -> Optional[Dict[str, Any]]:
-        stored = [s for s in self.conversations if s.persist_consent is True]
-        if not stored:
-            return None
-        last = stored[-1]
-        recap = last.shareable_recap or build_shareable_recap(last)
-        return {
-            "session_id": last.session_id,
-            "start_time": last.start_time,
-            "recap": recap,
-            "turns": len(last.turns),
-        }
+        with self.lock:
+            stored = [s for s in self.conversations if s.persist_consent is True]
+            if not stored:
+                return None
+            last = stored[-1]
+            recap = last.shareable_recap or build_shareable_recap(last)
+            return {
+                "session_id": last.session_id,
+                "start_time": last.start_time,
+                "recap": recap,
+                "turns": len(last.turns),
+            }
 
     def resume_last_session(self) -> Dict[str, Any]:
         preview = self.last_persisted_preview()
@@ -490,17 +539,18 @@ class ConversationMemory:
             return {"resumed": True, "recap": preview["recap"]}
 
     def clinician_trend_view(self) -> Dict[str, Any]:
-        opted = any(s.clinician_share and s.persist_consent is True for s in self.conversations)
-        if self.current_session and self.current_session.clinician_share:
-            opted = True
-        if not opted:
-            return {"enabled": False, "includes_transcripts": False, "days": []}
-        sessions = [s for s in self.conversations if s.persist_consent is True]
-        if self.current_session and self.current_session.clinician_share:
-            sessions = sessions + [self.current_session]
-        payload = clinician_trends(sessions)
-        payload["enabled"] = True
-        return payload
+        with self.lock:
+            opted = any(s.clinician_share and s.persist_consent is True for s in self.conversations)
+            if self.current_session and self.current_session.clinician_share:
+                opted = True
+            if not opted:
+                return {"enabled": False, "includes_transcripts": False, "days": []}
+            sessions = [s for s in self.conversations if s.persist_consent is True]
+            if self.current_session and self.current_session.clinician_share:
+                sessions = sessions + [self.current_session]
+            payload = clinician_trends(sessions)
+            payload["enabled"] = True
+            return payload
 
     def _should_persist_unlocked(self) -> bool:
         if not self.config.save_conversations:
@@ -589,18 +639,20 @@ class ConversationMemory:
     
     def get_all_sessions(self) -> List[ConversationSession]:
         """Get all conversation sessions."""
-        return self.conversations.copy()
+        with self.lock:
+            return self.conversations.copy()
     
     def get_session_by_id(self, session_id: str) -> Optional[ConversationSession]:
         """Get specific session by ID."""
-        for session in self.conversations:
-            if session.session_id == session_id:
-                return session
-        
-        if self.current_session and self.current_session.session_id == session_id:
-            return self.current_session
-        
-        return None
+        with self.lock:
+            for session in self.conversations:
+                if session.session_id == session_id:
+                    return session
+            
+            if self.current_session and self.current_session.session_id == session_id:
+                return self.current_session
+            
+            return None
     
     def clear_all_conversations(self):
         """Clear all conversation history."""

@@ -185,12 +185,12 @@ class SafetyGuard:
             base.update({k: str(v) for k, v in override.items() if v})
         return base
 
-    def assess(self, text: str, session_id: Optional[str] = None) -> SafetyResult:
+    def assess(self, text: str, session_id: Optional[str] = None, region: Optional[str] = None) -> SafetyResult:
         if not self.enabled or not text:
             return SafetyResult(is_crisis=False, confidence=0.0)
 
-        region = self.region
-        resources = self.resources_for(region)
+        effective_region = str(region or self.region or "US").upper()
+        resources = self.resources_for(effective_region)
         raw_tier, reason, confidence = self._classify(text)
         session_key = session_id or "default"
 
@@ -216,7 +216,7 @@ class SafetyGuard:
                 resources=resources,
                 repeated=False,
             )
-            self._audit(session_key, result)
+            self._audit(session_key, result, region=effective_region)
             return result
 
         if raw_tier == "distress" and repeated:
@@ -233,7 +233,7 @@ class SafetyGuard:
                 repeated=True,
                 support_note=note,
             )
-            self._audit(session_key, result)
+            self._audit(session_key, result, region=effective_region)
             return result
 
         # self_harm or imminent — do not continue as a normal chat
@@ -255,17 +255,27 @@ class SafetyGuard:
             resources=resources,
             repeated=repeated or escalate_repeat,
         )
-        self._audit(session_key, result, text=text)
+        self._audit(session_key, result, text=text, region=effective_region)
         return result
 
     def _classify(self, text: str) -> Tuple[str, Optional[str], float]:
         if any(p.search(text) for p in self._imminent):
             return "imminent", "imminent_danger", 0.95
-        if any(p.search(text) for p in self._self_harm):
-            return "self_harm", "self_harm_detected", 0.88
+        for pattern in self._self_harm:
+            match = pattern.search(text)
+            if match and not self._is_negated_suicidal_match(text, match):
+                return "self_harm", "self_harm_detected", 0.88
         if any(p.search(text) for p in self._distress):
             return "distress", "acute_distress", 0.62
         return "none", None, 0.0
+
+    @staticmethod
+    def _is_negated_suicidal_match(text: str, match: re.Match) -> bool:
+        matched = match.group(0).lower()
+        if matched not in {"suicidal", "suicide"}:
+            return False
+        prefix = text[max(0, match.start() - 16):match.start()].lower()
+        return bool(re.search(r"\b(not|never|no longer|isn't|aren't|ain't)\s+$", prefix))
 
     def _message_self_harm(self, resources: Dict[str, str]) -> str:
         return (
@@ -284,7 +294,7 @@ class SafetyGuard:
             "Stay with someone if you can."
         )
 
-    def _audit(self, session_id: str, result: SafetyResult, text: str = "") -> None:
+    def _audit(self, session_id: str, result: SafetyResult, text: str = "", region: Optional[str] = None) -> None:
         if not self.log_events:
             return
         payload = {
@@ -293,7 +303,7 @@ class SafetyGuard:
             "tier": result.tier,
             "reason": result.reason,
             "repeated": result.repeated,
-            "region": self.region,
+            "region": str(region or self.region).upper(),
         }
         if self.log_user_text and text:
             payload["text"] = text[:240]

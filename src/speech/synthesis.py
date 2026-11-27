@@ -395,20 +395,19 @@ class TextToSpeechPipeline:
         return voice
     
     def _prepare_text_for_synthesis(self, text: str) -> str:
-        """Prepare text for better synthesis."""
-        # Remove or replace problematic characters
-        text = text.replace('"', '')
-        text = text.replace("'", '')
-        
+        """Prepare text for better synthesis without breaking contractions."""
         text = _strip_ssml(text)
-        
+        text = re.sub(r"\s+", " ", text).strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+            text = text[1:-1].strip()
+
         # Limit length
         if len(text) > 500:
             sentences = text.split('. ')
             text = '. '.join(sentences[:3])
             if not text.endswith('.'):
                 text += '.'
-        
+
         return text
 
     def _split_text_for_stream(self, text: str) -> List[str]:

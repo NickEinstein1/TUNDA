@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import json
 import asyncio
+import threading
 from typing import Dict, Any, Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
@@ -149,6 +150,29 @@ class ConnectionManager:
 
 
 manager = ConnectionManager()
+client_memories: Dict[str, ConversationMemory] = {}
+client_memories_lock = threading.Lock()
+
+
+def get_client_memory(client_id: str, create_session: bool = True) -> Optional[ConversationMemory]:
+    """Return an isolated ConversationMemory view bound to client_id."""
+    if not conversation_memory:
+        return None
+    with client_memories_lock:
+        mem = client_memories.get(client_id)
+        if mem is None:
+            mem = conversation_memory.new_client_view()
+            client_memories[client_id] = mem
+            if create_session:
+                mem.start_new_session(f"web_{client_id}")
+        elif create_session and mem.current_session is None:
+            mem.start_new_session(f"web_{client_id}")
+        return mem
+
+
+def release_client_memory(client_id: str) -> None:
+    with client_memories_lock:
+        client_memories.pop(client_id, None)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -302,31 +326,29 @@ async def get_statistics():
 async def websocket_endpoint(websocket: WebSocket, client_id: str):
     """WebSocket endpoint for real-time communication."""
     await manager.connect(websocket, client_id)
-    
-    # Start new conversation session
-    if conversation_memory:
-        session_id = conversation_memory.start_new_session(f"web_{client_id}")
+
+    client_mem = get_client_memory(client_id, create_session=False)
+    if client_mem:
+        session_id = client_mem.start_new_session(f"web_{client_id}")
         await manager.send_message(client_id, {
             "type": "session_started",
             "session_id": session_id,
-            "memory": conversation_memory.consent_status(),
-            "resume": conversation_memory.last_persisted_preview(),
+            "memory": client_mem.consent_status(),
+            "resume": client_mem.last_persisted_preview(),
         })
-    
+
     try:
         while True:
-            # Receive message from client
             data = await websocket.receive_text()
             message = json.loads(data)
-            
             await handle_websocket_message(client_id, message)
-            
     except WebSocketDisconnect:
+        pass
+    finally:
         manager.disconnect(client_id)
-        
-        # End conversation session
-        if conversation_memory:
-            conversation_memory.end_current_session()
+        if client_mem:
+            client_mem.end_current_session()
+        release_client_memory(client_id)
 
 
 async def handle_websocket_message(client_id: str, message: dict):
@@ -371,9 +393,10 @@ async def handle_text_input(client_id: str, message: dict):
         trace_id = new_trace_id()
         log_event(logger, "web_text_received", trace_id, client_id=client_id, text=user_text)
 
+        client_mem = get_client_memory(client_id)
         rm = message.get("response_mode")
-        if rm in {"listen", "coach"} and conversation_memory:
-            conversation_memory.set_response_mode_preference(rm)
+        if rm in {"listen", "coach"} and client_mem:
+            client_mem.set_response_mode_preference(rm)
 
         # Send processing status
         await manager.send_message(client_id, {
@@ -381,24 +404,37 @@ async def handle_text_input(client_id: str, message: dict):
             "stage": "emotion_detection"
         })
 
-        # For text input, we'll use a simple emotion detection based on keywords
-        emotion_result = detect_emotion_from_text(user_text)
-        if emotion_fusion:
-            audio_pred = EmotionPrediction(
-                emotion=emotion_result["emotion"],
-                confidence=emotion_result["confidence"],
-                probabilities={emotion_result["emotion"]: emotion_result["confidence"]},
-                features_used=0
-            )
-            boost = conversation_memory.get_fusion_text_boost() if conversation_memory else 0.0
-            fused = emotion_fusion.fuse(
-                audio_pred, user_text, 1.0, text_boost=boost
-            )
-            emotion_result = {"emotion": fused.emotion, "confidence": fused.confidence}
+        audio_prediction = message.get("audio_prediction")
+        asr_confidence = float(message.get("asr_confidence", 1.0))
+        if isinstance(audio_prediction, EmotionPrediction):
+            emotion_result = {
+                "emotion": audio_prediction.emotion,
+                "confidence": audio_prediction.confidence,
+            }
+            if emotion_fusion:
+                boost = client_mem.get_fusion_text_boost() if client_mem else 0.0
+                fused = emotion_fusion.fuse(
+                    audio_prediction, user_text, asr_confidence, text_boost=boost
+                )
+                emotion_result = {"emotion": fused.emotion, "confidence": fused.confidence}
+        else:
+            emotion_result = detect_emotion_from_text(user_text)
+            if emotion_fusion:
+                text_pred = EmotionPrediction(
+                    emotion=emotion_result["emotion"],
+                    confidence=emotion_result["confidence"],
+                    probabilities={emotion_result["emotion"]: emotion_result["confidence"]},
+                    features_used=0
+                )
+                boost = client_mem.get_fusion_text_boost() if client_mem else 0.0
+                fused = emotion_fusion.fuse(
+                    text_pred, user_text, 1.0, text_boost=boost
+                )
+                emotion_result = {"emotion": fused.emotion, "confidence": fused.confidence}
 
         # Save to conversation memory first to extract name
-        if conversation_memory:
-            conversation_memory.add_conversation_turn(
+        if client_mem:
+            client_mem.add_conversation_turn(
                 user_text=user_text,
                 user_emotion=emotion_result["emotion"],
                 user_confidence=emotion_result["confidence"],
@@ -414,8 +450,8 @@ async def handle_text_input(client_id: str, message: dict):
         })
 
         # Get user name after potential extraction
-        user_name = conversation_memory.get_user_name() if conversation_memory else None
-        user_preferences = conversation_memory.get_user_preferences() if conversation_memory else {}
+        user_name = client_mem.get_user_name() if client_mem else None
+        user_preferences = client_mem.get_user_preferences() if client_mem else {}
 
         # Add user name to preferences if known
         if user_name:
@@ -424,19 +460,19 @@ async def handle_text_input(client_id: str, message: dict):
         region = (message.get("region") or "").strip().upper()
         if region:
             user_preferences["region"] = region
-            if conversation_memory:
-                conversation_memory.update_user_preferences({"region": region})
+            if client_mem:
+                client_mem.update_user_preferences({"region": region})
         clinic_profile = (message.get("clinic_profile") or "").strip()
         if clinic_profile:
             user_preferences["clinic_profile"] = clinic_profile
-            if conversation_memory:
-                conversation_memory.update_user_preferences({"clinic_profile": clinic_profile})
+            if client_mem:
+                client_mem.update_user_preferences({"clinic_profile": clinic_profile})
 
         response_context = ResponseContext(
             user_text=user_text,
             emotion=emotion_result["emotion"],
             confidence=emotion_result["confidence"],
-            conversation_history=conversation_memory.get_conversation_context() if conversation_memory else [],
+            conversation_history=client_mem.get_conversation_context() if client_mem else [],
             empathy_style=config.response_generation.default_style,
             user_preferences=user_preferences
         )
@@ -445,14 +481,15 @@ async def handle_text_input(client_id: str, message: dict):
         log_event(logger, "web_response", trace_id, response=empathic_response.text[:200])
 
         # Update the last conversation turn with the response
-        if conversation_memory and conversation_memory.current_session and conversation_memory.current_session.turns:
-            last_turn = conversation_memory.current_session.turns[-1]
-            last_turn.assistant_response = empathic_response.text
-            last_turn.empathy_style = empathic_response.empathy_style
-            last_turn.response_confidence = empathic_response.confidence
-            conversation_memory.record_safety_flag(empathic_response.safety_tier)
+        if client_mem:
+            client_mem.update_last_turn_response(
+                assistant_response=empathic_response.text,
+                empathy_style=empathic_response.empathy_style,
+                response_confidence=empathic_response.confidence,
+            )
+            client_mem.record_safety_flag(empathic_response.safety_tier)
             if empathic_response.grounding:
-                conversation_memory.record_tool("grounding")
+                client_mem.record_tool("grounding")
 
         # Send response
         await manager.send_message(client_id, {
@@ -465,7 +502,7 @@ async def handle_text_input(client_id: str, message: dict):
             "response_confidence": empathic_response.confidence,
             "user_name": user_name,
             "interaction_mode": empathic_response.interaction_mode,
-            "fusion_text_boost": conversation_memory.get_fusion_text_boost() if conversation_memory else 0.0,
+            "fusion_text_boost": client_mem.get_fusion_text_boost() if client_mem else 0.0,
             "speech": speech_settings_for(
                 emotion_result["emotion"],
                 "grounding" if empathic_response.grounding else empathic_response.interaction_mode,
@@ -473,8 +510,8 @@ async def handle_text_input(client_id: str, message: dict):
             "grounding": empathic_response.grounding,
             "safety_tier": empathic_response.safety_tier,
             "crisis_resources": empathic_response.crisis_resources,
-            "memory": conversation_memory.consent_status() if conversation_memory else None,
-            "recap": conversation_memory.shareable_recap() if conversation_memory else "",
+            "memory": client_mem.consent_status() if client_mem else None,
+            "recap": client_mem.shareable_recap() if client_mem else "",
             "clinic_profile": empathic_response.clinic_profile,
             "care_mode": empathic_response.care_mode,
             "llm_online": empathic_response.llm_online,
@@ -498,11 +535,29 @@ async def handle_audio_input(client_id: str, message: dict):
 
         user_text = (message.get("transcript") or "").strip()
         b64 = message.get("audio_b64") or message.get("audio")
-        if (not user_text) and b64 and speech_recognizer:
+        audio = None
+        asr_confidence = 1.0
+        audio_prediction = None
+
+        if b64:
             wav = base64.b64decode(b64)
             audio = wav_bytes_to_float(wav, target_rate=16000)
-            result = speech_recognizer.transcribe(audio)
-            user_text = (result.text or "").strip()
+            if (not user_text) and speech_recognizer:
+                result = await asyncio.to_thread(speech_recognizer.transcribe, audio)
+                user_text = (result.text or "").strip()
+                asr_confidence = float(getattr(result, "confidence", 1.0) or 1.0)
+            if (
+                len(audio) > 0
+                and emotion_detector is not None
+                and config.emotion_detection.enabled
+            ):
+                try:
+                    audio_prediction = await asyncio.to_thread(
+                        emotion_detector.predict_emotion, audio
+                    )
+                except Exception as exc:
+                    logger.warning(f"Web audio emotion detection failed: {exc}")
+
         if not user_text:
             await manager.send_message(client_id, {
                 "type": "error",
@@ -510,8 +565,15 @@ async def handle_audio_input(client_id: str, message: dict):
             })
             return
 
-        extra = {k: message.get(k) for k in ("response_mode", "region") if message.get(k)}
+        extra = {
+            k: message.get(k)
+            for k in ("response_mode", "region", "clinic_profile")
+            if message.get(k)
+        }
         extra["text"] = user_text
+        extra["asr_confidence"] = asr_confidence
+        if audio_prediction is not None:
+            extra["audio_prediction"] = audio_prediction
         await handle_text_input(client_id, extra)
 
     except Exception as e:
@@ -524,7 +586,8 @@ async def handle_audio_input(client_id: str, message: dict):
 
 async def handle_emotion_feedback(client_id: str, message: dict):
     """Calibration: user confirms or corrects detected emotion."""
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         await manager.send_message(client_id, {
             "type": "error",
             "message": "Conversation memory not available"
@@ -532,59 +595,62 @@ async def handle_emotion_feedback(client_id: str, message: dict):
         return
     match = message.get("match", True)
     felt = message.get("felt_emotion")
-    conversation_memory.record_emotion_feedback(bool(match), felt)
+    client_mem.record_emotion_feedback(bool(match), felt)
     await manager.send_message(client_id, {
         "type": "emotion_feedback_ack",
-        "fusion_text_boost": conversation_memory.get_fusion_text_boost(),
+        "fusion_text_boost": client_mem.get_fusion_text_boost(),
     })
 
 
 async def handle_response_feedback(client_id: str, message: dict):
     """Calibration: whether the last reply felt helpful."""
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         await manager.send_message(client_id, {
             "type": "error",
             "message": "Conversation memory not available"
         })
         return
     helpful = message.get("helpful", True)
-    conversation_memory.record_response_feedback(bool(helpful))
+    client_mem.record_response_feedback(bool(helpful))
     await manager.send_message(client_id, {
         "type": "response_feedback_ack",
-        "fusion_text_boost": conversation_memory.get_fusion_text_boost(),
+        "fusion_text_boost": client_mem.get_fusion_text_boost(),
     })
 
 
 async def handle_memory_wipe(client_id: str):
     """Erase encrypted saved visits and start a clean session."""
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         await manager.send_message(client_id, {
             "type": "error",
             "message": "Conversation memory not available",
         })
         return
-    conversation_memory.clear_all_conversations()
-    session_id = conversation_memory.start_new_session(f"web_{client_id}")
+    client_mem.clear_all_conversations()
+    session_id = client_mem.start_new_session(f"web_{client_id}")
     await manager.send_message(client_id, {
         "type": "memory_wiped",
         "session_id": session_id,
-        "memory": conversation_memory.consent_status(),
+        "memory": client_mem.consent_status(),
         "recap": "",
     })
 
 
 async def handle_memory_consent(client_id: str, message: dict):
     """Remember or discard the current session."""
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         await manager.send_message(client_id, {
             "type": "error",
             "message": "Conversation memory not available",
         })
         return
     persist = bool(message.get("persist"))
-    status = conversation_memory.set_persist_consent(persist)
+    status = client_mem.set_persist_consent(persist)
     if persist:
-        status["recap"] = conversation_memory.shareable_recap()
+        status["recap"] = client_mem.shareable_recap()
     await manager.send_message(client_id, {
         "type": "memory_consent_ack",
         **status,
@@ -592,53 +658,60 @@ async def handle_memory_consent(client_id: str, message: dict):
 
 
 async def handle_resume_session(client_id: str, message: dict):
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         return
     if message.get("fresh"):
-        conversation_memory.current_session.user_preferences.pop("resume_recap", None) if conversation_memory.current_session else None
+        with client_mem.lock:
+            if client_mem.current_session:
+                client_mem.current_session.user_preferences.pop("resume_recap", None)
         await manager.send_message(client_id, {"type": "resume_ack", "resumed": False, "fresh": True})
         return
-    result = conversation_memory.resume_last_session()
+    result = client_mem.resume_last_session()
     await manager.send_message(client_id, {"type": "resume_ack", **result})
 
 
 async def handle_clinician_share(client_id: str, message: dict):
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         return
-    status = conversation_memory.set_clinician_share(bool(message.get("enabled")))
+    status = client_mem.set_clinician_share(bool(message.get("enabled")))
     await manager.send_message(client_id, {"type": "clinician_share_ack", **status})
 
 
 async def handle_get_recap(client_id: str):
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         await manager.send_message(client_id, {"type": "recap", "recap": ""})
         return
     await manager.send_message(client_id, {
         "type": "recap",
-        "recap": conversation_memory.shareable_recap(),
+        "recap": client_mem.shareable_recap(),
     })
 
 
 async def handle_get_clinician_trends(client_id: str):
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         await manager.send_message(client_id, {"type": "clinician_trends", "enabled": False, "days": []})
         return
     await manager.send_message(client_id, {
         "type": "clinician_trends",
-        **conversation_memory.clinician_trend_view(),
+        **client_mem.clinician_trend_view(),
     })
 
 
 async def handle_get_emotion_patterns(client_id: str):
     """Send emotion patterns to client."""
-    if not conversation_memory:
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
         await manager.send_message(client_id, {
             "type": "emotion_patterns",
             "patterns": {}
         })
         return
     
-    patterns = conversation_memory.get_emotion_patterns()
+    patterns = client_mem.get_emotion_patterns()
     await manager.send_message(client_id, {
         "type": "emotion_patterns",
         "patterns": patterns
