@@ -16,15 +16,31 @@ except ImportError:
     chromadb = None
 
 from ..utils.config import config
+from .crypto import crypto_available, load_or_create_key
 
 logger = logging.getLogger(__name__)
 
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:
+    Fernet = None  # type: ignore
+    InvalidToken = Exception  # type: ignore
+
+
 class VectorMemory:
-    """Manages long-term memory using vector embeddings."""
-    
-    def __init__(self, persistence_path: str = "data/memory_db"):
+    """Manages long-term memory using vector embeddings with optional at-rest encryption."""
+
+    def __init__(
+        self,
+        persistence_path: str = "data/memory_db",
+        encrypt: Optional[bool] = None,
+        memory_key: Optional[bytes] = None,
+    ):
         self.enabled = config.memory.enabled
+        self.persistence_path = persistence_path
         self.collection = None
+        self.client = None
+        self.embedding_fn = None
         self.pending = []
         self.pending_lock = threading.Lock()
         self.batch_embeddings = config.memory.batch_embeddings
@@ -34,34 +50,35 @@ class VectorMemory:
         self.prune_to = config.memory.prune_to
         self.prune_strategy = config.memory.prune_strategy
         self.importance_threshold = config.memory.importance_threshold
-        
+        self.encrypt_enabled = bool(getattr(config.memory, "encrypt", True)) if encrypt is None else bool(encrypt)
+        self._fernet = None
+        if self.encrypt_enabled and crypto_available() and Fernet is not None:
+            key_file = getattr(config.memory, "key_file", "data/.memory_key")
+            key = memory_key or load_or_create_key(key_file)
+            self._fernet = Fernet(key)
+
         if not self.enabled:
             logger.info("Vector memory disabled in config")
             return
-            
+
         if chromadb is None:
             logger.warning("ChromaDB not installed. Vector memory disabled.")
             self.enabled = False
             return
-            
+
         try:
-            # Initialize client
             self.client = chromadb.PersistentClient(path=persistence_path)
-            
-            # Use a lightweight embedding model
             self.embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
                 model_name="all-MiniLM-L6-v2"
             )
-            
-            # Get or create collection
             self.collection = self.client.get_or_create_collection(
                 name="conversation_history",
-                embedding_function=self.embedding_fn
+                embedding_function=self.embedding_fn,
             )
             logger.info(f"Vector memory initialized at {persistence_path}")
             if self.batch_embeddings:
                 self._start_flush_thread()
-            
+
         except Exception as e:
             logger.error(f"Failed to initialize vector memory: {e}")
             self.enabled = False
@@ -104,16 +121,41 @@ class VectorMemory:
                     if len(self.pending) >= self.batch_size:
                         self.flush_pending()
             else:
-                self.collection.add(
-                    documents=[text],
-                    metadatas=[clean_metadata],
-                    ids=[f"mem_{time.time_ns()}"]
-                )
+                self._add_batch([text], [clean_metadata], [f"mem_{time.time_ns()}"])
                 logger.debug(f"Added memory: {text[:50]}...")
                 self._prune_if_needed()
             
         except Exception as e:
             logger.error(f"Failed to add memory: {e}")
+
+    def _add_batch(self, docs: List[str], metas: List[Dict[str, Any]], ids: List[str]) -> None:
+        fernet = getattr(self, "_fernet", None)
+        embedding_fn = getattr(self, "embedding_fn", None)
+        if fernet is not None and callable(embedding_fn):
+            embeddings = embedding_fn(docs)
+            stored_docs = ["[encrypted]" for _ in docs]
+            stored_metas = []
+            for doc, meta in zip(docs, metas):
+                m = dict(meta)
+                m["enc_text"] = fernet.encrypt(doc.encode("utf-8")).decode("ascii")
+                stored_metas.append(m)
+            self.collection.add(
+                documents=stored_docs,
+                embeddings=embeddings,
+                metadatas=stored_metas,
+                ids=ids,
+            )
+            return
+        if fernet is not None:
+            stored_docs = ["[encrypted]" for _ in docs]
+            stored_metas = []
+            for doc, meta in zip(docs, metas):
+                m = dict(meta)
+                m["enc_text"] = fernet.encrypt(doc.encode("utf-8")).decode("ascii")
+                stored_metas.append(m)
+            self.collection.add(documents=stored_docs, metadatas=stored_metas, ids=ids)
+            return
+        self.collection.add(documents=docs, metadatas=metas, ids=ids)
 
     def flush_pending(self):
         if not self.pending:
@@ -125,7 +167,7 @@ class VectorMemory:
             docs = [item[0] for item in batch]
             metas = [item[1] for item in batch]
             ids = [item[2] for item in batch]
-            self.collection.add(documents=docs, metadatas=metas, ids=ids)
+            self._add_batch(docs, metas, ids)
             logger.debug(f"Added {len(docs)} memories in batch")
             self._prune_if_needed()
         except Exception as e:
@@ -137,18 +179,34 @@ class VectorMemory:
             return []
 
         try:
-            results = self.collection.query(
-                query_texts=[query],
-                n_results=limit
-            )
+            if getattr(self, "pending", None):
+                self.flush_pending()
+            embedding_fn = getattr(self, "embedding_fn", None)
+            if callable(embedding_fn):
+                results = self.collection.query(
+                    query_embeddings=embedding_fn([query]),
+                    n_results=limit,
+                )
+            else:
+                results = self.collection.query(
+                    query_texts=[query],
+                    n_results=limit,
+                )
 
             memories = []
             documents = results.get("documents") or []
             metadatas = results.get("metadatas") or []
             distances = results.get("distances") or []
+            fernet = getattr(self, "_fernet", None)
             if documents and documents[0]:
                 for i, doc in enumerate(documents[0]):
-                    meta = metadatas[0][i] if metadatas and metadatas[0] else {}
+                    meta = dict(metadatas[0][i]) if metadatas and metadatas[0] else {}
+                    enc = meta.pop("enc_text", None)
+                    if enc and fernet is not None:
+                        try:
+                            doc = fernet.decrypt(enc.encode("ascii")).decode("utf-8")
+                        except InvalidToken:
+                            continue
                     dist = distances[0][i] if distances and distances[0] else 0.0
                     memories.append({
                         "text": doc,
@@ -221,9 +279,21 @@ class VectorMemory:
             logger.error(f"Memory pruning failed: {e}")
 
     def clear(self):
-        """Clear all memories."""
-        if self.collection:
+        """Clear all memories and reset an empty collection."""
+        with self.pending_lock:
+            self.pending = []
+        if self.client is not None:
             try:
                 self.client.delete_collection("conversation_history")
-            except:
+            except Exception:
                 pass
+            try:
+                self.collection = self.client.get_or_create_collection(
+                    name="conversation_history",
+                    embedding_function=self.embedding_fn,
+                )
+            except Exception as e:
+                logger.error(f"Failed to recreate vector collection after clear: {e}")
+                self.collection = None
+        elif self.collection is not None and hasattr(self.collection, "items"):
+            self.collection.items.clear()

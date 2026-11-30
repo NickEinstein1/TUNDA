@@ -130,6 +130,10 @@ SELF_HARM_PATTERNS = [
     r"\bcut myself\b",
     r"\bwant to die\b",
     r"\bbetter off dead\b",
+    r"\bbetter off without me\b",
+    r"\bwon't be here (tomorrow|much longer)\b",
+    r"\bgiving away my (things|belongings)\b",
+    r"\bburden to (everyone|my family)\b",
     r"\bno reason to live\b",
     r"\bdon't want to be (here|alive)\b",
 ]
@@ -274,8 +278,12 @@ class SafetyGuard:
         matched = match.group(0).lower()
         if matched not in {"suicidal", "suicide"}:
             return False
-        prefix = text[max(0, match.start() - 16):match.start()].lower()
-        return bool(re.search(r"\b(not|never|no longer|isn't|aren't|ain't)\s+$", prefix))
+        prefix = text[max(0, match.start() - 28):match.start()].lower()
+        if re.search(r"\b(not|never|no longer|isn't|aren't|ain't)\s+$", prefix):
+            return True
+        if re.search(r"\b(article|paper|essay|book|news|movie|show|study|research)\s+(about|on)\s+$", prefix):
+            return True
+        return False
 
     def _message_self_harm(self, resources: Dict[str, str]) -> str:
         return (

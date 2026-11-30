@@ -49,8 +49,12 @@ class _FakeCollection:
 def test_vector_memory_retrieve_and_prune():
     vm = VectorMemory.__new__(VectorMemory)
     vm.enabled = True
+    vm.client = None
+    vm.embedding_fn = None
+    vm._fernet = None
     vm.collection = _FakeCollection()
     vm.pending = []
+    vm.pending_lock = __import__("threading").Lock()
     vm.batch_embeddings = False
     vm.batch_size = 8
     vm.batch_flush_seconds = 1.5
@@ -68,6 +72,36 @@ def test_vector_memory_retrieve_and_prune():
     assert isinstance(results, list)
     assert len(results) == 1
     assert "text" in results[0]
+
+
+def test_vector_memory_encrypts_and_wipes(tmp_path):
+    vm = VectorMemory.__new__(VectorMemory)
+    vm.enabled = True
+    vm.client = None
+    vm.embedding_fn = None
+    vm.collection = _FakeCollection()
+    vm.pending = []
+    vm.pending_lock = __import__("threading").Lock()
+    vm.batch_embeddings = False
+    vm.batch_size = 8
+    vm.batch_flush_seconds = 1.5
+    vm.max_items = 100
+    vm.prune_to = 80
+    vm.prune_strategy = "global"
+    vm.importance_threshold = 0.0
+    vm._fernet = Fernet(Fernet.generate_key())
+
+    vm.add_memory("My secret worry about next week", {"emotion": "anxious"})
+    raw_doc = vm.collection.items[0][1]
+    assert raw_doc == "[encrypted]"
+    assert "enc_text" in vm.collection.items[0][2]
+
+    results = vm.retrieve_relevant("worry", limit=1)
+    assert results[0]["text"] == "My secret worry about next week"
+    assert "enc_text" not in results[0]["metadata"]
+
+    vm.clear()
+    assert vm.collection.count() == 0
 
 
 def test_client_memory_views_isolate_sessions_with_shared_store(tmp_path):
@@ -175,6 +209,7 @@ def _load_web_app(monkeypatch, tmp_path):
     import src.response.generator as gen_mod
     import src.speech.synthesis as syn_mod
     import src.memory.conversation as mem_mod
+    import src.memory.vector as vec_mod
     from src.utils.config import config
 
     class _NoopComponent:
@@ -190,11 +225,21 @@ def _load_web_app(monkeypatch, tmp_path):
         def is_llm_available(self):
             return False
 
+        def retrieve_relevant(self, *args, **kwargs):
+            return []
+
+        def add_memory(self, *args, **kwargs):
+            pass
+
+        def clear(self):
+            pass
+
     monkeypatch.setattr(config.performance, "prewarm_models", False)
     monkeypatch.setattr(rec_mod, "SpeechRecognitionPipeline", _NoopComponent)
     monkeypatch.setattr(det_mod, "EmotionDetector", _NoopComponent)
     monkeypatch.setattr(gen_mod, "EmpathicResponseGenerator", _NoopComponent)
     monkeypatch.setattr(syn_mod, "TextToSpeechPipeline", _NoopComponent)
+    monkeypatch.setattr(vec_mod, "VectorMemory", _NoopComponent)
     orig_cm = mem_mod.ConversationMemory
     monkeypatch.setattr(
         mem_mod,
@@ -205,7 +250,9 @@ def _load_web_app(monkeypatch, tmp_path):
         ),
     )
     sys.modules.pop("app", None)
-    return importlib.import_module("app")
+    mod = importlib.import_module("app")
+    mod.init_components()
+    return mod
 
 
 def test_web_audio_input_forwards_clinic_profile_and_uses_audio_emotion(monkeypatch, tmp_path):
@@ -302,3 +349,63 @@ def test_web_concurrent_clients_do_not_mix_sessions(monkeypatch, tmp_path):
     assert responses["client_2"]["user_name"] == "Bob"
     assert web_app.get_client_memory("client_1").get_user_name() == "Alice"
     assert web_app.get_client_memory("client_2").get_user_name() == "Bob"
+
+
+def test_web_vector_memory_respects_consent_and_wipe(monkeypatch, tmp_path):
+    web_app = _load_web_app(monkeypatch, tmp_path)
+    added = []
+    cleared = []
+
+    class FakeVector:
+        def retrieve_relevant(self, query, limit=3):
+            return [{"text": "User mentioned feeling calm on walks", "metadata": {}}]
+
+        def add_memory(self, text, metadata=None):
+            added.append((text, metadata))
+
+        def clear(self):
+            cleared.append(True)
+
+    seen_memories = []
+
+    class FakeGen:
+        def generate_response(self, ctx):
+            seen_memories.append(ctx.relevant_memories)
+            return type(
+                "Resp",
+                (),
+                {
+                    "text": "I'm glad you shared that.",
+                    "empathy_style": "supportive",
+                    "confidence": 0.8,
+                    "interaction_mode": "listen",
+                    "grounding": None,
+                    "safety_tier": "none",
+                    "crisis_resources": None,
+                    "clinic_profile": "companion",
+                    "care_mode": False,
+                    "llm_online": False,
+                },
+            )()
+
+    async def fake_send(client_id, msg):
+        pass
+
+    monkeypatch.setattr(web_app, "vector_memory", FakeVector())
+    monkeypatch.setattr(web_app, "response_generator", FakeGen())
+    monkeypatch.setattr(web_app.manager, "send_message", fake_send)
+
+    # Without consent: should not retrieve or add to vector memory
+    asyncio.run(web_app.handle_text_input("c_priv", {"text": "Hello"}))
+    assert seen_memories[-1] == []
+    assert added == []
+
+    # Grant consent: should retrieve and add
+    asyncio.run(web_app.handle_memory_consent("c_priv", {"persist": True}))
+    asyncio.run(web_app.handle_text_input("c_priv", {"text": "Going for a walk"}))
+    assert len(seen_memories[-1]) == 1
+    assert len(added) == 1
+
+    # Wipe should clear vector memory too
+    asyncio.run(web_app.handle_memory_wipe("c_priv"))
+    assert cleared == [True]

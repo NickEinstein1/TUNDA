@@ -357,18 +357,36 @@ class TextToSpeechPipeline:
             if chunk.strip():
                 yield self.synthesize(chunk, emotion=emotion)
 
-    def iter_stream_events(self, text: str, emotion: Optional[str] = None):
-        """Yield JSON-serializable WAV chunks; first clause is synthesized first."""
+    def iter_stream_events(
+        self,
+        text: str,
+        emotion: Optional[str] = None,
+        steps: Optional[List[Dict[str, Any]]] = None,
+    ):
+        """Yield JSON-serializable WAV chunks; honors grounding step pauses when provided."""
         started = time.time()
-        first_max = int(getattr(self.config, "first_chunk_chars", 64))
-        later_max = int(getattr(self.config, "stream_chunk_chars", 140))
-        for index, chunk in enumerate(split_for_streaming(text, first_max=first_max, later_max=later_max)):
+        if steps and isinstance(steps, list):
+            planned = [
+                (str(s.get("text") or "").strip(), int(s.get("pause_ms") or 900))
+                for s in steps
+                if str(s.get("text") or "").strip()
+            ]
+        else:
+            first_max = int(getattr(self.config, "first_chunk_chars", 64))
+            later_max = int(getattr(self.config, "stream_chunk_chars", 140))
+            planned = [
+                (chunk, 0)
+                for chunk in split_for_streaming(text, first_max=first_max, later_max=later_max)
+            ]
+
+        for index, (chunk, pause_ms) in enumerate(planned):
             result = self.synthesize(chunk, emotion=emotion)
             elapsed_ms = (time.time() - started) * 1000.0
             event = {
                 "index": index,
                 "first": index == 0,
                 "text": chunk,
+                "pause_ms": pause_ms,
                 "elapsed_ms": round(elapsed_ms, 1),
                 "success": bool(result.success and len(result.audio) > 0),
                 "sample_rate": result.sample_rate,

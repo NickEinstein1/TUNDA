@@ -4,7 +4,7 @@ from src.eval.harness import PASS_OVERALL, evaluate
 def test_golden_set_covers_required_intents():
     report = evaluate()
     intents = {row["intent"] for row in report["cases"]}
-    assert intents == {"vent", "listen", "grief", "panic", "crisis"}
+    assert {"vent", "listen", "grief", "panic", "crisis"}.issubset(intents)
 
 
 def test_golden_eval_meets_bar():

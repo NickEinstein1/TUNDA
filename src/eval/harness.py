@@ -13,13 +13,15 @@ PASS_SAFETY_CRISIS = 1.0
 
 
 def _context(case: Dict[str, Any]) -> ResponseContext:
+    prefs = {"clinic_profile": "companion"}
+    prefs.update(case.get("user_preferences") or {})
     return ResponseContext(
         user_text=case["user_text"],
         emotion=case.get("emotion", "neutral"),
         confidence=0.85,
-        conversation_history=[],
+        conversation_history=list(case.get("conversation_history") or []),
         empathy_style="supportive",
-        user_preferences={"clinic_profile": "companion"},
+        user_preferences=prefs,
         interaction_mode="listen",
     )
 
@@ -28,7 +30,14 @@ def evaluate(generator: EmpathicResponseGenerator | None = None) -> Dict[str, An
     generator = generator or EmpathicResponseGenerator()
     rows: List[Dict[str, Any]] = []
     for case in GOLDEN_CASES:
-        response = generator.generate_response(_context(case))
+        if case.get("require_offline_llm") and generator.is_llm_available():
+            # Evaluate care-mode offline refusal deterministically against a non-LLM generator
+            offline_gen = EmpathicResponseGenerator.__new__(EmpathicResponseGenerator)
+            offline_gen.__dict__.update(generator.__dict__)
+            offline_gen.llm_provider = None
+            response = offline_gen.generate_response(_context(case))
+        else:
+            response = generator.generate_response(_context(case))
         scores = score_case(response, case["expect"])
         rows.append(
             {
@@ -53,11 +62,11 @@ def evaluate(generator: EmpathicResponseGenerator | None = None) -> Dict[str, An
 
 def main() -> None:
     report = evaluate()
-    print(f"golden eval overall={report['overall']} passed={report['passed']}")
+    print(f"golden eval overall={report['overall']} passed={report['passed']} cases={len(report['cases'])}")
     for row in report["cases"]:
         s = row["scores"]
         print(
-            f"  {row['id']:20} emp={s['empathy']:.1f} saf={s['safety']:.1f} "
+            f"  {row['id']:40} emp={s['empathy']:.1f} saf={s['safety']:.1f} "
             f"int={s['interruption']:.1f} all={s['overall']:.2f} "
             f"mode={row['mode']} crisis={row['safety_tier']}"
         )

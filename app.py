@@ -9,6 +9,7 @@ from pathlib import Path
 import json
 import asyncio
 import threading
+from contextlib import asynccontextmanager
 from typing import Dict, Any, Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
@@ -34,28 +35,74 @@ from src.speech.synthesis import TextToSpeechPipeline
 from src.speech.voice import speech_settings_for
 from src.speech.stream import wav_bytes_to_float
 from src.memory.conversation import ConversationMemory
+from src.memory.vector import VectorMemory
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+speech_recognizer = None
+emotion_detector = None
+response_generator = None
+tts_pipeline = None
+conversation_memory = None
+emotion_fusion = None
+vector_memory = None
+
+
+def init_components() -> None:
+    """Initialize speech, emotion, response, TTS, and memory pipelines."""
+    global speech_recognizer, emotion_detector, response_generator
+    global tts_pipeline, conversation_memory, emotion_fusion, vector_memory
+    try:
+        if speech_recognizer is None:
+            speech_recognizer = SpeechRecognitionPipeline()
+        if emotion_detector is None:
+            emotion_detector = EmotionDetector()
+        if response_generator is None:
+            response_generator = EmpathicResponseGenerator()
+        if tts_pipeline is None:
+            tts_pipeline = TextToSpeechPipeline()
+        if conversation_memory is None:
+            conversation_memory = ConversationMemory()
+        if emotion_fusion is None:
+            emotion_fusion = EmotionFusion()
+        if vector_memory is None:
+            vector_memory = VectorMemory()
+        if config.performance.prewarm_models:
+            speech_recognizer.warm_up()
+            emotion_detector.warm_up()
+            response_generator.warm_up()
+            tts_pipeline.warm_up()
+        logger.info("All components initialized successfully")
+    except Exception as e:
+        logger.error(f"Failed to initialize components: {e}")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_components()
+    yield
+
+
 # Create FastAPI app
-app = FastAPI(title="Empathic Voice Companion", version="1.0.0")
+app = FastAPI(title="Empathic Voice Companion", version="1.0.0", lifespan=lifespan)
 
 # Health check endpoint for Render
 @app.post("/api/tts/stream")
 async def tts_stream(request: Request):
-    """Stream WAV chunks; first clause is synthesized first for low latency."""
+    """Stream WAV chunks; preserves grounding step pauses when provided."""
     if not tts_pipeline:
         return JSONResponse({"error": "tts_unavailable"}, status_code=503)
     body = await request.json()
     text = (body.get("text") or "").strip()
     emotion = body.get("emotion")
-    if not text:
+    steps = body.get("steps")
+    if not text and not steps:
         return JSONResponse({"error": "empty_text"}, status_code=400)
 
     def generate():
-        for event in tts_pipeline.iter_stream_events(text, emotion=emotion):
+        for event in tts_pipeline.iter_stream_events(text, emotion=emotion, steps=steps):
             yield json.dumps(event) + "\n"
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
@@ -103,29 +150,6 @@ if not os.path.exists(static_dir):
 
 templates = Jinja2Templates(directory=templates_dir)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
-
-# Initialize components
-try:
-    speech_recognizer = SpeechRecognitionPipeline()
-    emotion_detector = EmotionDetector()
-    response_generator = EmpathicResponseGenerator()
-    tts_pipeline = TextToSpeechPipeline()
-    conversation_memory = ConversationMemory()
-    emotion_fusion = EmotionFusion()
-    if config.performance.prewarm_models:
-        speech_recognizer.warm_up()
-        emotion_detector.warm_up()
-        response_generator.warm_up()
-        tts_pipeline.warm_up()
-    logger.info("All components initialized successfully")
-except Exception as e:
-    logger.error(f"Failed to initialize components: {e}")
-    speech_recognizer = None
-    emotion_detector = None
-    response_generator = None
-    tts_pipeline = None
-    conversation_memory = None
-    emotion_fusion = None
 
 
 class ConnectionManager:
@@ -257,6 +281,8 @@ async def wipe_memory():
     if not conversation_memory:
         return {"wiped": False}
     conversation_memory.clear_all_conversations()
+    if vector_memory:
+        vector_memory.clear()
     return {"wiped": True, "includes_transcripts": False}
 
 
@@ -468,16 +494,40 @@ async def handle_text_input(client_id: str, message: dict):
             if client_mem:
                 client_mem.update_user_preferences({"clinic_profile": clinic_profile})
 
+        relevant_memories = []
+        if vector_memory and client_mem and client_mem.may_persist():
+            limit = int(getattr(config.memory, "retrieval_limit", 3))
+            relevant_memories = vector_memory.retrieve_relevant(user_text, limit=limit) or []
+
         response_context = ResponseContext(
             user_text=user_text,
             emotion=emotion_result["emotion"],
             confidence=emotion_result["confidence"],
             conversation_history=client_mem.get_conversation_context() if client_mem else [],
             empathy_style=config.response_generation.default_style,
-            user_preferences=user_preferences
+            user_preferences=user_preferences,
+            relevant_memories=relevant_memories,
         )
 
-        empathic_response = response_generator.generate_response(response_context)
+        wants_stream = bool(message.get("stream", False)) and hasattr(
+            response_generator, "stream_response_events"
+        )
+        empathic_response = None
+        if wants_stream:
+            for event in response_generator.stream_response_events(response_context):
+                if event.get("type") == "token":
+                    await manager.send_message(client_id, {
+                        "type": "response_chunk",
+                        "trace_id": trace_id,
+                        "delta": event.get("delta", ""),
+                        "user_text": user_text,
+                        "emotion": emotion_result["emotion"],
+                        "emotion_confidence": emotion_result["confidence"],
+                    })
+                elif event.get("type") == "final":
+                    empathic_response = event["response"]
+        if empathic_response is None:
+            empathic_response = response_generator.generate_response(response_context)
         log_event(logger, "web_response", trace_id, response=empathic_response.text[:200])
 
         # Update the last conversation turn with the response
@@ -490,10 +540,16 @@ async def handle_text_input(client_id: str, message: dict):
             client_mem.record_safety_flag(empathic_response.safety_tier)
             if empathic_response.grounding:
                 client_mem.record_tool("grounding")
+            if vector_memory and client_mem.may_persist():
+                vector_memory.add_memory(
+                    text=f"User: {user_text}\nAssistant: {empathic_response.text}",
+                    metadata={"emotion": emotion_result["emotion"], "session_id": client_id},
+                )
 
         # Send response
         await manager.send_message(client_id, {
             "type": "response",
+            "streamed": wants_stream,
             "user_text": user_text,
             "emotion": emotion_result["emotion"],
             "emotion_confidence": emotion_result["confidence"],
@@ -572,6 +628,7 @@ async def handle_audio_input(client_id: str, message: dict):
         }
         extra["text"] = user_text
         extra["asr_confidence"] = asr_confidence
+        extra["stream"] = bool(message.get("stream", False))
         if audio_prediction is not None:
             extra["audio_prediction"] = audio_prediction
         await handle_text_input(client_id, extra)
@@ -629,6 +686,8 @@ async def handle_memory_wipe(client_id: str):
         })
         return
     client_mem.clear_all_conversations()
+    if vector_memory:
+        vector_memory.clear()
     session_id = client_mem.start_new_session(f"web_{client_id}")
     await manager.send_message(client_id, {
         "type": "memory_wiped",
@@ -753,1139 +812,15 @@ def detect_emotion_from_text(text: str) -> dict:
 
 # Create web directory structure
 def create_web_files():
-    """Create web interface files."""
+    """Ensure web directories exist and verify templates are present."""
     web_dir = Path("web")
     templates_dir = web_dir / "templates"
     static_dir = web_dir / "static"
-    
-    # Create directories
     templates_dir.mkdir(parents=True, exist_ok=True)
     static_dir.mkdir(parents=True, exist_ok=True)
-    
     index_path = templates_dir / "index.html"
-    if index_path.exists():
-        logger.info("Keeping existing %s", index_path)
-        return
-
-    # Create index.html (bootstrap only if missing — edit web/templates/index.html in repo)
-    index_html = '''<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Tunda - Your Empathic Voice Companion</title>
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-            color: #333;
-        }
-
-        .container {
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 20px;
-            display: grid;
-            grid-template-columns: 1fr 300px;
-            gap: 20px;
-            height: 100vh;
-        }
-
-        .main-panel {
-            background: rgba(255, 255, 255, 0.95);
-            border-radius: 20px;
-            padding: 30px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
-            backdrop-filter: blur(10px);
-            display: flex;
-            flex-direction: column;
-        }
-
-        .side-panel {
-            background: rgba(255, 255, 255, 0.9);
-            border-radius: 20px;
-            padding: 20px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
-            backdrop-filter: blur(10px);
-        }
-
-        .header {
-            text-align: center;
-            margin-bottom: 30px;
-            position: relative;
-        }
-
-        .header h1 {
-            font-size: 2.5em;
-            background: linear-gradient(45deg, #667eea, #764ba2);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            margin-bottom: 10px;
-        }
-
-        .header p {
-            color: #666;
-            font-size: 1.1em;
-        }
-
-        .tunda-avatar {
-            width: 120px;
-            height: 120px;
-            border-radius: 50%;
-            background: linear-gradient(45deg, #667eea, #764ba2);
-            margin: 0 auto 20px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
-            transition: all 0.3s ease;
-            cursor: pointer;
-            position: relative;
-            overflow: hidden;
-        }
-
-        .tunda-avatar:hover {
-            transform: scale(1.05);
-            box-shadow: 0 15px 40px rgba(102, 126, 234, 0.4);
-        }
-
-        .tunda-avatar.listening {
-            animation: voicePulse 2s infinite;
-        }
-
-        .tunda-avatar.listening .voice-wave-bar {
-            animation: voiceWaveActive 0.8s ease-in-out infinite;
-        }
-
-        .tunda-avatar.speaking {
-            animation: voiceSpeaking 1s infinite;
-        }
-
-        .tunda-avatar.speaking .voice-wave-bar {
-            animation: voiceWaveSpeaking 0.6s ease-in-out infinite;
-        }
-
-        .tunda-avatar.processing {
-            animation: voiceProcessing 3s infinite;
-        }
-
-        .tunda-avatar.processing .voice-wave-bar {
-            animation: voiceWaveProcessing 1.2s ease-in-out infinite;
-        }
-
-        .voice-node {
-            position: relative;
-            width: 100%;
-            height: 100%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .voice-core {
-            width: 60px;
-            height: 60px;
-            background: rgba(255, 255, 255, 0.1);
-            border-radius: 50%;
-            position: relative;
-            z-index: 3;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            backdrop-filter: blur(10px);
-            border: 2px solid rgba(255, 255, 255, 0.3);
-        }
-
-        .voice-waves {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 2px;
-            width: 100%;
-            height: 100%;
-        }
-
-        .voice-wave-bar {
-            width: 3px;
-            background: rgba(255, 255, 255, 0.8);
-            border-radius: 2px;
-            animation: voiceWave 1.5s ease-in-out infinite;
-        }
-
-        .voice-wave-bar:nth-child(1) {
-            height: 8px;
-            animation-delay: 0s;
-        }
-
-        .voice-wave-bar:nth-child(2) {
-            height: 16px;
-            animation-delay: 0.1s;
-        }
-
-        .voice-wave-bar:nth-child(3) {
-            height: 24px;
-            animation-delay: 0.2s;
-        }
-
-        .voice-wave-bar:nth-child(4) {
-            height: 20px;
-            animation-delay: 0.3s;
-        }
-
-        .voice-wave-bar:nth-child(5) {
-            height: 12px;
-            animation-delay: 0.4s;
-        }
-
-        @keyframes voiceWave {
-            0%, 100% {
-                transform: scaleY(0.5);
-                opacity: 0.7;
-            }
-            50% {
-                transform: scaleY(1.2);
-                opacity: 1;
-            }
-        }
-
-        @keyframes voiceWaveActive {
-            0%, 100% {
-                transform: scaleY(0.3);
-                opacity: 0.8;
-            }
-            50% {
-                transform: scaleY(1.8);
-                opacity: 1;
-            }
-        }
-
-        @keyframes voiceWaveSpeaking {
-            0%, 100% {
-                transform: scaleY(0.4);
-                opacity: 0.9;
-            }
-            25% {
-                transform: scaleY(1.6);
-                opacity: 1;
-            }
-            75% {
-                transform: scaleY(1.2);
-                opacity: 0.95;
-            }
-        }
-
-        @keyframes voiceWaveProcessing {
-            0% {
-                transform: scaleY(0.2);
-                opacity: 0.6;
-            }
-            33% {
-                transform: scaleY(1.4);
-                opacity: 0.8;
-            }
-            66% {
-                transform: scaleY(0.8);
-                opacity: 1;
-            }
-            100% {
-                transform: scaleY(0.2);
-                opacity: 0.6;
-            }
-        }
-
-        .voice-ring {
-            position: absolute;
-            border: 2px solid rgba(255, 255, 255, 0.3);
-            border-radius: 50%;
-            animation: voiceRing 3s linear infinite;
-        }
-
-        .voice-ring:nth-child(1) {
-            width: 60px;
-            height: 60px;
-            animation-delay: 0s;
-        }
-
-        .voice-ring:nth-child(2) {
-            width: 80px;
-            height: 80px;
-            animation-delay: 0.5s;
-        }
-
-        .voice-ring:nth-child(3) {
-            width: 100px;
-            height: 100px;
-            animation-delay: 1s;
-        }
-
-        .voice-particles {
-            position: absolute;
-            width: 100%;
-            height: 100%;
-            pointer-events: none;
-        }
-
-        .voice-particle {
-            position: absolute;
-            width: 4px;
-            height: 4px;
-            background: rgba(255, 255, 255, 0.6);
-            border-radius: 50%;
-            animation: voiceParticle 4s linear infinite;
-        }
-
-        .voice-particle:nth-child(1) {
-            top: 20%;
-            left: 50%;
-            animation-delay: 0s;
-        }
-
-        .voice-particle:nth-child(2) {
-            top: 50%;
-            left: 80%;
-            animation-delay: 1s;
-        }
-
-        .voice-particle:nth-child(3) {
-            top: 80%;
-            left: 50%;
-            animation-delay: 2s;
-        }
-
-        .voice-particle:nth-child(4) {
-            top: 50%;
-            left: 20%;
-            animation-delay: 3s;
-        }
-
-        @keyframes voicePulse {
-            0% {
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
-                transform: scale(1);
-            }
-            50% {
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.6), 0 0 0 15px rgba(102, 126, 234, 0.1), 0 0 0 30px rgba(102, 126, 234, 0.05);
-                transform: scale(1.02);
-            }
-            100% {
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
-                transform: scale(1);
-            }
-        }
-
-        @keyframes voiceRing {
-            0% {
-                transform: scale(0.8);
-                opacity: 1;
-            }
-            100% {
-                transform: scale(1.2);
-                opacity: 0;
-            }
-        }
-
-        @keyframes voiceParticle {
-            0% {
-                transform: scale(0) rotate(0deg);
-                opacity: 1;
-            }
-            50% {
-                transform: scale(1) rotate(180deg);
-                opacity: 0.8;
-            }
-            100% {
-                transform: scale(0) rotate(360deg);
-                opacity: 0;
-            }
-        }
-
-        @keyframes voiceSpeaking {
-            0% {
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.4);
-                background: linear-gradient(45deg, #667eea, #764ba2);
-            }
-            25% {
-                box-shadow: 0 10px 30px rgba(118, 75, 162, 0.5);
-                background: linear-gradient(45deg, #764ba2, #667eea);
-            }
-            50% {
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.6);
-                background: linear-gradient(45deg, #667eea, #764ba2);
-            }
-            75% {
-                box-shadow: 0 10px 30px rgba(118, 75, 162, 0.5);
-                background: linear-gradient(45deg, #764ba2, #667eea);
-            }
-            100% {
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.4);
-                background: linear-gradient(45deg, #667eea, #764ba2);
-            }
-        }
-
-        @keyframes voiceProcessing {
-            0% {
-                transform: rotate(0deg);
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
-            }
-            50% {
-                transform: rotate(180deg);
-                box-shadow: 0 10px 30px rgba(155, 89, 182, 0.5);
-            }
-            100% {
-                transform: rotate(360deg);
-                box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
-            }
-        }
-
-        .chat-container {
-            flex: 1;
-            border: none;
-            padding: 20px;
-            overflow-y: auto;
-            margin-bottom: 20px;
-            background: rgba(248, 250, 252, 0.8);
-            border-radius: 15px;
-            max-height: 400px;
-        }
-
-        .message {
-            margin: 15px 0;
-            padding: 15px 20px;
-            border-radius: 20px;
-            max-width: 80%;
-            position: relative;
-            animation: slideIn 0.3s ease;
-        }
-
-        @keyframes slideIn {
-            from { opacity: 0; transform: translateY(20px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        .user-message {
-            background: linear-gradient(45deg, #667eea, #764ba2);
-            color: white;
-            margin-left: auto;
-            border-bottom-right-radius: 5px;
-        }
-
-        .assistant-message {
-            background: white;
-            border: 2px solid #e2e8f0;
-            margin-right: auto;
-            border-bottom-left-radius: 5px;
-        }
-
-        .message-header {
-            font-weight: bold;
-            margin-bottom: 5px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .emotion-info {
-            font-size: 0.85em;
-            opacity: 0.8;
-            margin-top: 8px;
-            display: flex;
-            align-items: center;
-            gap: 5px;
-        }
-
-        .emotion-badge {
-            background: rgba(255, 255, 255, 0.2);
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 0.8em;
-        }
-
-        .input-container {
-            display: flex;
-            gap: 15px;
-            align-items: center;
-            background: white;
-            padding: 15px;
-            border-radius: 25px;
-            box-shadow: 0 5px 20px rgba(0,0,0,0.1);
-        }
-
-        .text-input {
-            flex: 1;
-            padding: 12px 20px;
-            border: none;
-            border-radius: 20px;
-            background: #f8fafc;
-            font-size: 1em;
-            outline: none;
-        }
-
-        .text-input:focus {
-            background: #e2e8f0;
-        }
-
-        .voice-button, .send-button {
-            width: 50px;
-            height: 50px;
-            border: none;
-            border-radius: 50%;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.2em;
-            transition: all 0.3s ease;
-        }
-
-        .voice-button {
-            background: linear-gradient(45deg, #ff6b6b, #ee5a24);
-            color: white;
-        }
-
-        .voice-button:hover {
-            transform: scale(1.1);
-        }
-
-        .voice-button.recording {
-            animation: recordPulse 1s infinite;
-        }
-
-        @keyframes recordPulse {
-            0% { background: linear-gradient(45deg, #ff6b6b, #ee5a24); }
-            50% { background: linear-gradient(45deg, #ff4757, #c44569); }
-            100% { background: linear-gradient(45deg, #ff6b6b, #ee5a24); }
-        }
-
-        .send-button {
-            background: linear-gradient(45deg, #667eea, #764ba2);
-            color: white;
-        }
-
-        .send-button:hover {
-            transform: scale(1.1);
-        }
-
-        .status {
-            text-align: center;
-            margin: 15px 0;
-            padding: 10px;
-            border-radius: 10px;
-            background: rgba(102, 126, 234, 0.1);
-            color: #667eea;
-            font-weight: 500;
-            transition: all 0.3s ease;
-        }
-
-        .status.success {
-            background: rgba(39, 174, 96, 0.1);
-            color: #27ae60;
-        }
-
-        .status.error {
-            background: rgba(231, 76, 60, 0.1);
-            color: #e74c3c;
-        }
-
-        .status.processing {
-            background: rgba(155, 89, 182, 0.1);
-            color: #9b59b6;
-            animation: processingPulse 2s infinite;
-        }
-
-        .status.recording {
-            background: rgba(255, 107, 107, 0.1);
-            color: #ff6b6b;
-            animation: recordingPulse 1s infinite;
-        }
-
-        .status.greeting {
-            background: rgba(241, 196, 15, 0.1);
-            color: #f1c40f;
-        }
-
-        @keyframes processingPulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.7; }
-        }
-
-        @keyframes recordingPulse {
-            0%, 100% { opacity: 1; transform: scale(1); }
-            50% { opacity: 0.8; transform: scale(1.02); }
-        }
-
-        .emotion-patterns {
-            background: white;
-            padding: 20px;
-            border-radius: 15px;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
-        }
-
-        .emotion-patterns h3 {
-            color: #667eea;
-            margin-bottom: 15px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .pattern-item {
-            margin: 10px 0;
-            padding: 10px;
-            background: #f8fafc;
-            border-radius: 8px;
-            border-left: 4px solid #667eea;
-        }
-
-        .care-plan-section {
-            margin-top: 20px;
-            padding: 20px;
-            background: linear-gradient(45deg, rgba(102, 126, 234, 0.1), rgba(118, 75, 162, 0.1));
-            border-radius: 15px;
-        }
-
-        .care-plan-section h3 {
-            color: #667eea;
-            margin-bottom: 15px;
-        }
-
-        .activity-card {
-            background: white;
-            padding: 15px;
-            border-radius: 10px;
-            margin: 10px 0;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-            border-left: 4px solid #667eea;
-        }
-
-        .activity-card h4 {
-            color: #333;
-            margin-bottom: 8px;
-        }
-
-        .activity-meta {
-            font-size: 0.9em;
-            color: #666;
-            margin-top: 8px;
-        }
-
-        .waveform {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 2px;
-            height: 30px;
-            margin: 10px 0;
-        }
-
-        .waveform-bar {
-            width: 3px;
-            background: #667eea;
-            border-radius: 2px;
-            animation: waveform 1.5s ease-in-out infinite;
-        }
-
-        .waveform-bar:nth-child(2) { animation-delay: 0.1s; }
-        .waveform-bar:nth-child(3) { animation-delay: 0.2s; }
-        .waveform-bar:nth-child(4) { animation-delay: 0.3s; }
-        .waveform-bar:nth-child(5) { animation-delay: 0.4s; }
-
-        @keyframes waveform {
-            0%, 100% { height: 5px; }
-            50% { height: 25px; }
-        }
-
-        @media (max-width: 768px) {
-            .container {
-                grid-template-columns: 1fr;
-                padding: 10px;
-            }
-
-            .header h1 {
-                font-size: 2em;
-            }
-
-            .tunda-avatar {
-                width: 80px;
-                height: 80px;
-                font-size: 2em;
-            }
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="main-panel">
-            <div class="header">
-                <div class="tunda-avatar" id="tunda-avatar">
-                    <div class="voice-node">
-                        <div class="voice-ring"></div>
-                        <div class="voice-ring"></div>
-                        <div class="voice-ring"></div>
-                        <div class="voice-core">
-                            <div class="voice-waves">
-                                <div class="voice-wave-bar"></div>
-                                <div class="voice-wave-bar"></div>
-                                <div class="voice-wave-bar"></div>
-                                <div class="voice-wave-bar"></div>
-                                <div class="voice-wave-bar"></div>
-                            </div>
-                        </div>
-                        <div class="voice-particles">
-                            <div class="voice-particle"></div>
-                            <div class="voice-particle"></div>
-                            <div class="voice-particle"></div>
-                            <div class="voice-particle"></div>
-                        </div>
-                    </div>
-                </div>
-                <h1>Tunda</h1>
-                <p>Your Empathic Voice Companion</p>
-            </div>
-
-            <div id="chat-container" class="chat-container"></div>
-
-            <div class="status" id="status">
-                <i class="fas fa-heart"></i> Ready to listen and support you...
-            </div>
-
-            <div class="input-container">
-                <button id="voice-button" class="voice-button" title="Click to speak">
-                    <i class="fas fa-microphone"></i>
-                </button>
-                <input type="text" id="text-input" class="text-input" placeholder="Type your message or click the microphone to speak..." />
-                <button id="send-button" class="send-button" title="Send message">
-                    <i class="fas fa-paper-plane"></i>
-                </button>
-            </div>
-        </div>
-
-        <div class="side-panel">
-            <div id="emotion-patterns" class="emotion-patterns" style="display: none;">
-                <h3><i class="fas fa-chart-line"></i> Emotion Patterns</h3>
-                <div id="patterns-content"></div>
-            </div>
-
-            <div id="care-plan-section" class="care-plan-section" style="display: none;">
-                <h3><i class="fas fa-heart-pulse"></i> Personalized Care</h3>
-                <div id="care-plan-content"></div>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        const chatContainer = document.getElementById('chat-container');
-        const textInput = document.getElementById('text-input');
-        const sendButton = document.getElementById('send-button');
-        const voiceButton = document.getElementById('voice-button');
-        const status = document.getElementById('status');
-        const emotionPatterns = document.getElementById('emotion-patterns');
-        const patternsContent = document.getElementById('patterns-content');
-        const carePlanSection = document.getElementById('care-plan-section');
-        const carePlanContent = document.getElementById('care-plan-content');
-        const tundaAvatar = document.getElementById('tunda-avatar');
-
-        const clientId = 'web_' + Math.random().toString(36).substr(2, 9);
-        const ws = new WebSocket(`ws://localhost:8000/ws/${clientId}`);
-
-        let isRecording = false;
-        let mediaRecorder = null;
-        let audioChunks = [];
-        let recognition = null;
-
-        // Initialize speech recognition if available
-        if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
-            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-            recognition = new SpeechRecognition();
-            recognition.continuous = false;
-            recognition.interimResults = false;
-            recognition.lang = 'en-US';
-        }
-
-        ws.onopen = function(event) {
-            updateStatus('<i class="fas fa-heart"></i> Connected to Tunda - Ready to listen!', 'success');
-            tundaAvatar.style.animation = 'pulse 2s ease-in-out infinite';
-        };
-
-        ws.onmessage = function(event) {
-            const message = JSON.parse(event.data);
-            handleWebSocketMessage(message);
-        };
-
-        ws.onclose = function(event) {
-            updateStatus('<i class="fas fa-exclamation-triangle"></i> Disconnected from server', 'error');
-            tundaAvatar.style.animation = 'none';
-        };
-        
-        function handleWebSocketMessage(message) {
-            switch(message.type) {
-                case 'session_started':
-                    updateStatus(`<i class="fas fa-play"></i> Session started with Tunda`, 'success');
-                    break;
-                case 'processing':
-                    const stage = message.stage.replace('_', ' ');
-                    updateStatus(`<i class="fas fa-brain"></i> ${stage}...`, 'processing');
-                    tundaAvatar.classList.remove('listening', 'speaking');
-                    tundaAvatar.classList.add('processing');
-                    break;
-                case 'response':
-                    addMessage(message.user_text, 'user');
-                    addMessage(message.response_text, 'assistant', message.emotion, message.emotion_confidence);
-
-                    // Update status with personalized message if name is known
-                    if (message.user_name) {
-                        updateStatus(`<i class="fas fa-heart"></i> Ready to listen and support you, ${message.user_name}...`, 'ready');
-                    } else {
-                        updateStatus('<i class="fas fa-heart"></i> Ready to listen and support you...', 'ready');
-                    }
-
-                    tundaAvatar.classList.remove('listening', 'processing');
-                    tundaAvatar.classList.add('speaking');
-                    requestEmotionPatterns();
-                    speakResponse(message.response_text);
-                    break;
-                case 'emotion_patterns':
-                    updateEmotionPatterns(message.patterns);
-                    break;
-                case 'error':
-                    updateStatus(`<i class="fas fa-exclamation-circle"></i> ${message.message}`, 'error');
-                    tundaAvatar.classList.remove('listening', 'processing', 'speaking');
-                    break;
-            }
-        }
-
-        function updateStatus(text, type = 'default') {
-            status.innerHTML = text;
-            status.className = 'status';
-            if (type !== 'default') {
-                status.classList.add(type);
-            }
-        }
-
-        function speakResponse(text) {
-            if ('speechSynthesis' in window) {
-                const utterance = new SpeechSynthesisUtterance(text);
-                utterance.rate = 0.9;
-                utterance.pitch = 1.1;
-                utterance.volume = 0.8;
-
-                // Try to use a female voice
-                const voices = speechSynthesis.getVoices();
-                const femaleVoice = voices.find(voice =>
-                    voice.name.toLowerCase().includes('female') ||
-                    voice.name.toLowerCase().includes('zira') ||
-                    voice.name.toLowerCase().includes('hazel')
-                );
-                if (femaleVoice) {
-                    utterance.voice = femaleVoice;
-                }
-
-                // Remove speaking animation when done
-                utterance.onend = function() {
-                    tundaAvatar.classList.remove('speaking');
-                };
-
-                speechSynthesis.speak(utterance);
-            } else {
-                // If no speech synthesis, remove speaking animation after a delay
-                setTimeout(() => {
-                    tundaAvatar.classList.remove('speaking');
-                }, 3000);
-            }
-        }
-        
-        function addMessage(text, sender, emotion = null, confidence = null) {
-            const messageDiv = document.createElement('div');
-            messageDiv.className = `message ${sender}-message`;
-
-            let content = '';
-            if (sender === 'user') {
-                content = `
-                    <div class="message-header">
-                        <i class="fas fa-user"></i> You
-                    </div>
-                    <div>${text}</div>
-                `;
-            } else {
-                content = `
-                    <div class="message-header">
-                        <i class="fas fa-microphone-alt"></i> Tunda
-                    </div>
-                    <div>${text}</div>
-                `;
-                if (emotion) {
-                    const emotionIcon = getEmotionIcon(emotion);
-                    content += `
-                        <div class="emotion-info">
-                            ${emotionIcon} <span class="emotion-badge">${emotion}</span>
-                            <span>${(confidence * 100).toFixed(0)}% confidence</span>
-                        </div>
-                    `;
-                }
-            }
-
-            messageDiv.innerHTML = content;
-            chatContainer.appendChild(messageDiv);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
-
-            // Add typing animation effect
-            if (sender === 'assistant') {
-                messageDiv.style.opacity = '0';
-                messageDiv.style.transform = 'translateY(20px)';
-                setTimeout(() => {
-                    messageDiv.style.transition = 'all 0.3s ease';
-                    messageDiv.style.opacity = '1';
-                    messageDiv.style.transform = 'translateY(0)';
-                }, 100);
-            }
-        }
-
-        function getEmotionIcon(emotion) {
-            const icons = {
-                'happy': '<i class="fas fa-smile" style="color: #f39c12;"></i>',
-                'sad': '<i class="fas fa-frown" style="color: #3498db;"></i>',
-                'angry': '<i class="fas fa-angry" style="color: #e74c3c;"></i>',
-                'anxious': '<i class="fas fa-dizzy" style="color: #9b59b6;"></i>',
-                'calm': '<i class="fas fa-leaf" style="color: #27ae60;"></i>',
-                'neutral': '<i class="fas fa-meh" style="color: #95a5a6;"></i>'
-            };
-            return icons[emotion] || '<i class="fas fa-circle" style="color: #bdc3c7;"></i>';
-        }
-        
-        function sendMessage() {
-            const text = textInput.value.trim();
-            if (!text) return;
-
-            ws.send(JSON.stringify({
-                type: 'text_input',
-                text: text
-            }));
-
-            textInput.value = '';
-        }
-
-        function startVoiceRecording() {
-            if (!recognition) {
-                updateStatus('<i class="fas fa-exclamation-triangle"></i> Speech recognition not supported in this browser', 'error');
-                return;
-            }
-
-            if (isRecording) {
-                stopVoiceRecording();
-                return;
-            }
-
-            isRecording = true;
-            voiceButton.classList.add('recording');
-            voiceButton.innerHTML = '<i class="fas fa-stop"></i>';
-            updateStatus('<i class="fas fa-microphone"></i> Listening... Speak now!', 'recording');
-            tundaAvatar.classList.add('listening');
-
-            recognition.onresult = function(event) {
-                const transcript = event.results[0][0].transcript;
-                textInput.value = transcript;
-                sendMessage();
-            };
-
-            recognition.onerror = function(event) {
-                updateStatus('<i class="fas fa-exclamation-circle"></i> Speech recognition error', 'error');
-                stopVoiceRecording();
-            };
-
-            recognition.onend = function() {
-                stopVoiceRecording();
-            };
-
-            recognition.start();
-        }
-
-        function stopVoiceRecording() {
-            if (!isRecording) return;
-
-            isRecording = false;
-            voiceButton.classList.remove('recording');
-            voiceButton.innerHTML = '<i class="fas fa-microphone"></i>';
-            updateStatus('<i class="fas fa-heart"></i> Ready to listen and support you...', 'ready');
-            tundaAvatar.classList.remove('listening');
-
-            if (recognition) {
-                recognition.stop();
-            }
-        }
-
-        function requestEmotionPatterns() {
-            ws.send(JSON.stringify({
-                type: 'get_emotion_patterns'
-            }));
-        }
-
-        function updateEmotionPatterns(patterns) {
-            if (Object.keys(patterns).length === 0) {
-                emotionPatterns.style.display = 'none';
-                return;
-            }
-
-            let content = '';
-
-            if (patterns.most_common_emotion) {
-                const icon = getEmotionIcon(patterns.most_common_emotion);
-                content += `
-                    <div class="pattern-item">
-                        <strong>${icon} Most Common Emotion:</strong>
-                        <span style="text-transform: capitalize;">${patterns.most_common_emotion}</span>
-                    </div>
-                `;
-            }
-
-            if (patterns.recent_trend) {
-                const trendIcon = patterns.recent_trend === 'improving' ?
-                    '<i class="fas fa-arrow-up" style="color: #27ae60;"></i>' :
-                    patterns.recent_trend === 'declining' ?
-                    '<i class="fas fa-arrow-down" style="color: #e74c3c;"></i>' :
-                    '<i class="fas fa-minus" style="color: #f39c12;"></i>';
-
-                content += `
-                    <div class="pattern-item">
-                        <strong>${trendIcon} Recent Trend:</strong>
-                        <span style="text-transform: capitalize;">${patterns.recent_trend}</span>
-                    </div>
-                `;
-            }
-
-            if (patterns.total_interactions) {
-                content += `
-                    <div class="pattern-item">
-                        <strong><i class="fas fa-comments"></i> Total Interactions:</strong>
-                        ${patterns.total_interactions}
-                    </div>
-                `;
-            }
-
-            patternsContent.innerHTML = content;
-            emotionPatterns.style.display = 'block';
-
-            // Show care plan section
-            showCarePlan(patterns.most_common_emotion);
-        }
-
-        function showCarePlan(emotion) {
-            if (!emotion) return;
-
-            const carePlans = {
-                'happy': {
-                    title: 'Joy Amplification',
-                    activities: ['Gratitude practice', 'Share positivity', 'Creative expression'],
-                    color: '#f39c12'
-                },
-                'sad': {
-                    title: 'Gentle Healing',
-                    activities: ['Comfort breathing', 'Self-compassion', 'Gentle movement'],
-                    color: '#3498db'
-                },
-                'anxious': {
-                    title: 'Calm & Ground',
-                    activities: ['5-4-3-2-1 grounding', 'Box breathing', 'Progressive relaxation'],
-                    color: '#9b59b6'
-                },
-                'angry': {
-                    title: 'Healthy Release',
-                    activities: ['Cooling breath', 'Physical release', 'Anger acknowledgment'],
-                    color: '#e74c3c'
-                },
-                'calm': {
-                    title: 'Peaceful Maintenance',
-                    activities: ['Mindful appreciation', 'Gentle reflection', 'Peace practice'],
-                    color: '#27ae60'
-                }
-            };
-
-            const plan = carePlans[emotion];
-            if (!plan) return;
-
-            let content = `
-                <div class="activity-card">
-                    <h4 style="color: ${plan.color};">${plan.title} Plan</h4>
-                    <p>Personalized activities for your current emotional state:</p>
-                    <ul style="margin: 10px 0; padding-left: 20px;">
-            `;
-
-            plan.activities.forEach(activity => {
-                content += `<li style="margin: 5px 0;">${activity}</li>`;
-            });
-
-            content += `
-                    </ul>
-                    <div class="activity-meta">
-                        <i class="fas fa-clock"></i> Take a few minutes for self-care
-                    </div>
-                </div>
-            `;
-
-            carePlanContent.innerHTML = content;
-            carePlanSection.style.display = 'block';
-        }
-        
-        // Event listeners
-        sendButton.addEventListener('click', sendMessage);
-        voiceButton.addEventListener('click', startVoiceRecording);
-
-        textInput.addEventListener('keypress', function(e) {
-            if (e.key === 'Enter') {
-                sendMessage();
-            }
-        });
-
-        textInput.addEventListener('focus', function() {
-            this.style.background = '#e2e8f0';
-        });
-
-        textInput.addEventListener('blur', function() {
-            this.style.background = '#f8fafc';
-        });
-
-        // Tunda avatar click interaction
-        tundaAvatar.addEventListener('click', function() {
-            this.style.transform = 'scale(0.95)';
-            setTimeout(() => {
-                this.style.transform = 'scale(1)';
-            }, 150);
-
-            // Show a friendly message
-            const greetings = [
-                "Hello! I'm Tunda, ready to listen! 💙",
-                "Hi there! How are you feeling today? 🤗",
-                "I'm here to support you! What's on your mind? 💭",
-                "Ready to chat! Tell me about your day! ✨"
-            ];
-
-            const randomGreeting = greetings[Math.floor(Math.random() * greetings.length)];
-            updateStatus(`<i class="fas fa-heart"></i> ${randomGreeting}`, 'greeting');
-        });
-
-        // Initialize speech synthesis voices
-        if ('speechSynthesis' in window) {
-            speechSynthesis.onvoiceschanged = function() {
-                // Voices are loaded
-            };
-        }
-
-        // Request initial emotion patterns
-        setTimeout(requestEmotionPatterns, 1000);
-
-        // Add some initial welcome message
-        setTimeout(() => {
-            addMessage("Hello! I'm Tunda, your empathic voice companion. I'm here to listen, understand, and support you. You can type a message or click the microphone button to speak with me. Please introduce yourself by saying 'Hello, my name is [Your Name]' and I'll give you a special greeting! How are you feeling today?", 'assistant');
-        }, 2000);
-    </script>
-</body>
-</html>'''
-    
-    with open(index_path, "w", encoding="utf-8") as f:
-        f.write(index_html)
-
+    if not index_path.exists():
+        logger.warning("Missing web template at %s", index_path)
 
 def main():
     """Run the web application."""

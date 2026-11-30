@@ -95,35 +95,9 @@ class EmotionDetector:
             logger.error(f"Failed to save emotion model: {e}")
     
     def _create_default_model(self):
-        """Create a default emotion detection model with synthetic data."""
-        logger.info("Creating default emotion detection model with synthetic data")
-        
-        try:
-            # Generate synthetic training data
-            X, y = self._generate_synthetic_data()
-            
-            # Create and train model
-            self.scaler = StandardScaler()
-            X_scaled = self.scaler.fit_transform(X)
-            
-            self.model = RandomForestClassifier(
-                n_estimators=100,
-                max_depth=10,
-                random_state=42,
-                class_weight='balanced'
-            )
-            
-            self.model.fit(X_scaled, y)
-            
-            # Save the model
-            self._save_model()
-            
-            logger.info("Default emotion model created and saved")
-            
-        except Exception as e:
-            logger.error(f"Failed to create default model: {e}")
-            # Create a simple rule-based fallback
-            self._create_rule_based_fallback()
+        """Use honest rule-based acoustic prosody fallback when no real trained model exists."""
+        logger.info("No trained emotion model found; using acoustic rule-based fallback")
+        self._create_rule_based_fallback()
     
     def _generate_synthetic_data(self, samples_per_emotion: int = 100) -> Tuple[np.ndarray, np.ndarray]:
         """Generate synthetic training data for emotion detection."""

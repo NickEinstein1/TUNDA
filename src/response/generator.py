@@ -16,6 +16,7 @@ from .mode_router import InteractionModeRouter, mode_instructions
 from .empathy import EmpathyPatterns
 from .care_plans import CarePlanGenerator
 from .grounding import select_grounding
+from .guardrails import enforce_response_guardrails
 from ..clinic.profiles import (
     OFFLINE_CARE_MESSAGE,
     ClinicProfile,
@@ -425,6 +426,134 @@ class EmpathicResponseGenerator:
             yield "I am here for you."
         finally:
             latency_manager.observe("llm", (time.time() - start) * 1000.0)
+
+    def stream_response_events(self, context: ResponseContext) -> Iterator[Dict[str, Any]]:
+        """Stream token events followed by a final validated EmpathicResponse event."""
+        start_time = time.time()
+        try:
+            if self.lazy_load and self.llm_provider is None:
+                self._initialize_llm_provider()
+            safety = self._assess_safety(context)
+            if safety.is_crisis:
+                text = safety.response or "I'm here for you."
+                yield {"type": "token", "delta": text}
+                yield {
+                    "type": "final",
+                    "response": EmpathicResponse(
+                        text=text,
+                        emotion_addressed=context.emotion,
+                        empathy_style=context.empathy_style,
+                        confidence=max(context.confidence, safety.confidence),
+                        generation_time=time.time() - start_time,
+                        follow_up_suggested=True,
+                        interaction_mode="escalate",
+                        safety_tier=safety.tier,
+                        crisis_resources=safety.resources or None,
+                    ),
+                }
+                return
+
+            self._apply_interaction_mode(context)
+            grounding_script = select_grounding(
+                context.user_text, context.emotion, context.interaction_mode
+            )
+            clinic = self._resolve_clinic_profile(context)
+            llm_online = self.is_llm_available()
+
+            if grounding_script:
+                spoken = grounding_script.spoken_text()
+                yield {"type": "token", "delta": spoken}
+                yield {
+                    "type": "final",
+                    "response": EmpathicResponse(
+                        text=spoken,
+                        emotion_addressed=context.emotion,
+                        empathy_style=context.empathy_style,
+                        confidence=max(context.confidence, 0.85),
+                        generation_time=time.time() - start_time,
+                        follow_up_suggested=False,
+                        interaction_mode=context.interaction_mode,
+                        safety_tier=safety.tier,
+                        grounding=grounding_script.to_payload(),
+                        clinic_profile=clinic.profile_id,
+                        care_mode=clinic.care_mode,
+                        llm_online=llm_online,
+                    ),
+                }
+                return
+
+            if clinic.care_mode and not llm_online:
+                resp = self._offline_care_response(context, clinic, start_time, safety)
+                yield {"type": "token", "delta": resp.text}
+                yield {"type": "final", "response": resp}
+                return
+
+            pattern = self.empathy_patterns.get_pattern(context.emotion, context.empathy_style)
+            chunks: List[str] = []
+            if llm_online:
+                prompt = self._create_llm_prompt(context, pattern, clinic)
+                for token in self.llm_provider.generate_response_stream(
+                    prompt,
+                    temperature=clinic.temperature,
+                    max_tokens=clinic.max_tokens,
+                    top_p=self.config.top_p,
+                    repeat_penalty=self.config.repeat_penalty,
+                ):
+                    if token:
+                        chunks.append(token)
+                        yield {"type": "token", "delta": token}
+                response_text = self._clean_response("".join(chunks))
+                if not response_text:
+                    response_text = (
+                        OFFLINE_CARE_MESSAGE
+                        if clinic.care_mode or not clinic.allow_template_fallback
+                        else self._generate_template_response(context, pattern)
+                    )
+                    yield {"type": "token", "delta": response_text}
+                else:
+                    guard = enforce_response_guardrails(
+                        response_text,
+                        emotion=context.emotion,
+                        interaction_mode=context.interaction_mode,
+                        clinic=clinic,
+                    )
+                    response_text = guard.text
+            elif clinic.allow_template_fallback:
+                response_text = self._generate_template_response(context, pattern)
+                yield {"type": "token", "delta": response_text}
+            else:
+                resp = self._offline_care_response(context, clinic, start_time, safety)
+                yield {"type": "token", "delta": resp.text}
+                yield {"type": "final", "response": resp}
+                return
+
+            if safety.support_note:
+                response_text = f"{response_text.rstrip()}{safety.support_note}"
+
+            yield {
+                "type": "final",
+                "response": EmpathicResponse(
+                    text=response_text,
+                    emotion_addressed=context.emotion,
+                    empathy_style=context.empathy_style,
+                    confidence=context.confidence,
+                    generation_time=time.time() - start_time,
+                    follow_up_suggested=self._should_suggest_follow_up(context, response_text),
+                    interaction_mode=context.interaction_mode,
+                    safety_tier=safety.tier,
+                    crisis_resources=safety.resources if safety.support_note else None,
+                    clinic_profile=clinic.profile_id,
+                    care_mode=clinic.care_mode,
+                    llm_online=llm_online,
+                ),
+            }
+        except Exception as e:
+            logger.error(f"stream_response_events failed: {e}")
+            fallback = self._generate_fallback_response(context, time.time() - start_time)
+            yield {"type": "token", "delta": fallback.text}
+            yield {"type": "final", "response": fallback}
+        finally:
+            latency_manager.observe("llm", (time.time() - start_time) * 1000.0)
     
     def _generate_llm_response(self, context: ResponseContext, pattern: Optional[Any], clinic: Optional[ClinicProfile] = None) -> str:
         """Generate response using LLM."""
@@ -444,10 +573,15 @@ class EmpathicResponseGenerator:
                 return OFFLINE_CARE_MESSAGE
             return self._generate_template_response(context, pattern)
         
-        # Clean up response
+        # Clean up response and enforce clinical/mode boundaries
         response = self._clean_response(response)
-        
-        return response
+        guard = enforce_response_guardrails(
+            response,
+            emotion=context.emotion,
+            interaction_mode=context.interaction_mode,
+            clinic=clinic,
+        )
+        return guard.text
     
     def _create_llm_prompt(self, context: ResponseContext, pattern: Optional[Any], clinic: Optional[ClinicProfile] = None) -> str:
         """Create prompt for LLM generation."""

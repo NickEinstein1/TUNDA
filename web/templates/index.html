@@ -1434,6 +1434,9 @@
             tundaAvatar.classList.remove('connected');
         };
         
+        let streamingBubble = null;
+        let streamingUserShown = false;
+
         function handleWebSocketMessage(message) {
             switch(message.type) {
                 case 'session_started':
@@ -1447,9 +1450,34 @@
                     tundaAvatar.classList.remove('listening', 'speaking');
                     tundaAvatar.classList.add('processing');
                     break;
+                case 'response_chunk':
+                    if (!streamingUserShown && message.user_text) {
+                        addMessage(message.user_text, 'user');
+                        streamingUserShown = true;
+                    }
+                    if (!streamingBubble) {
+                        streamingBubble = addMessage('', 'assistant', message.emotion, message.emotion_confidence);
+                        streamingBubble._rawText = '';
+                    }
+                    streamingBubble._rawText += (message.delta || '');
+                    const bodyDiv = streamingBubble.querySelector('.message-body') || streamingBubble.children[1];
+                    if (bodyDiv) bodyDiv.textContent = streamingBubble._rawText;
+                    chatContainer.scrollTop = chatContainer.scrollHeight;
+                    break;
                 case 'response':
-                    addMessage(message.user_text, 'user');
-                    const assistantEl = addMessage(message.response_text, 'assistant', message.emotion, message.emotion_confidence);
+                    if (!streamingUserShown) {
+                        addMessage(message.user_text, 'user');
+                    }
+                    let assistantEl;
+                    if (streamingBubble) {
+                        assistantEl = streamingBubble;
+                        const textNode = assistantEl.children[1];
+                        if (textNode) textNode.textContent = message.response_text;
+                        streamingBubble = null;
+                    } else {
+                        assistantEl = addMessage(message.response_text, 'assistant', message.emotion, message.emotion_confidence);
+                    }
+                    streamingUserShown = false;
                     attachCalibrationUI(assistantEl, message);
                     attachCrisisHelp(assistantEl, message);
 
@@ -1680,11 +1708,15 @@
             });
         }
 
-        async function speakViaServerStream(text, emotion, generation) {
+        async function speakViaServerStream(text, emotion, generation, steps = null) {
+            const payload = { text, emotion };
+            if (Array.isArray(steps) && steps.length) {
+                payload.steps = steps;
+            }
             const res = await fetch('/api/tts/stream', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ text, emotion })
+                body: JSON.stringify(payload)
             });
             if (!res.ok || !res.body) return false;
             const reader = res.body.getReader();
@@ -1710,6 +1742,9 @@
                     if (event.audio_b64) {
                         played = true;
                         await playWavBase64(event.audio_b64, generation);
+                        if (generation === speechGeneration && event.pause_ms > 0) {
+                            await new Promise((resolve) => setTimeout(resolve, event.pause_ms));
+                        }
                     }
                 }
             }
@@ -1722,9 +1757,12 @@
             const profile = speechProfile(emotion, grounding ? 'grounding' : mode, serverProfile);
             let units = splitSpeechUnits(text);
             let pauses = units.map(() => profile.pause_ms || 220);
-            if (grounding && Array.isArray(grounding.steps) && grounding.steps.length) {
-                units = grounding.steps.map((step) => step.text).filter(Boolean);
-                pauses = grounding.steps.map((step) => Number(step.pause_ms) || 900);
+            const groundingSteps = (grounding && Array.isArray(grounding.steps) && grounding.steps.length)
+                ? grounding.steps.filter((s) => s && s.text)
+                : null;
+            if (groundingSteps) {
+                units = groundingSteps.map((step) => step.text);
+                pauses = groundingSteps.map((step) => Number(step.pause_ms) || 900);
             }
             if (!units.length) {
                 tundaAvatar.classList.remove('speaking');
@@ -1743,7 +1781,7 @@
 
             const spokenText = units.join(' ');
             try {
-                const streamed = await speakViaServerStream(spokenText, emotion, generation);
+                const streamed = await speakViaServerStream(spokenText, emotion, generation, groundingSteps);
                 if (streamed) {
                     if (generation === speechGeneration) {
                         isSpeakingReply = false;
@@ -1986,6 +2024,7 @@
             if (clinicEl && clinicEl.value) {
                 payload.clinic_profile = clinicEl.value;
             }
+            payload.stream = true;
             ws.send(JSON.stringify(payload));
 
             textInput.value = '';
@@ -2095,7 +2134,7 @@
             recBuffers = [];
             const wavB64 = encodeWav(samples, sampleRate);
             updateStatus('<i class="fas fa-brain"></i> Transcribing with noise-robust STT...', 'processing');
-            const payload = { type: 'audio_input', audio_b64: wavB64 };
+            const payload = { type: 'audio_input', audio_b64: wavB64, stream: true };
             const rmEl = document.getElementById('response-mode');
             if (rmEl && rmEl.value) payload.response_mode = rmEl.value;
             const regionEl = document.getElementById('help-region');
