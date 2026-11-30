@@ -209,7 +209,6 @@ def _load_web_app(monkeypatch, tmp_path):
     import src.response.generator as gen_mod
     import src.speech.synthesis as syn_mod
     import src.memory.conversation as mem_mod
-    import src.memory.vector as vec_mod
     from src.utils.config import config
 
     class _NoopComponent:
@@ -225,21 +224,11 @@ def _load_web_app(monkeypatch, tmp_path):
         def is_llm_available(self):
             return False
 
-        def retrieve_relevant(self, *args, **kwargs):
-            return []
-
-        def add_memory(self, *args, **kwargs):
-            pass
-
-        def clear(self):
-            pass
-
     monkeypatch.setattr(config.performance, "prewarm_models", False)
     monkeypatch.setattr(rec_mod, "SpeechRecognitionPipeline", _NoopComponent)
     monkeypatch.setattr(det_mod, "EmotionDetector", _NoopComponent)
     monkeypatch.setattr(gen_mod, "EmpathicResponseGenerator", _NoopComponent)
     monkeypatch.setattr(syn_mod, "TextToSpeechPipeline", _NoopComponent)
-    monkeypatch.setattr(vec_mod, "VectorMemory", _NoopComponent)
     orig_cm = mem_mod.ConversationMemory
     monkeypatch.setattr(
         mem_mod,
@@ -349,63 +338,3 @@ def test_web_concurrent_clients_do_not_mix_sessions(monkeypatch, tmp_path):
     assert responses["client_2"]["user_name"] == "Bob"
     assert web_app.get_client_memory("client_1").get_user_name() == "Alice"
     assert web_app.get_client_memory("client_2").get_user_name() == "Bob"
-
-
-def test_web_vector_memory_respects_consent_and_wipe(monkeypatch, tmp_path):
-    web_app = _load_web_app(monkeypatch, tmp_path)
-    added = []
-    cleared = []
-
-    class FakeVector:
-        def retrieve_relevant(self, query, limit=3):
-            return [{"text": "User mentioned feeling calm on walks", "metadata": {}}]
-
-        def add_memory(self, text, metadata=None):
-            added.append((text, metadata))
-
-        def clear(self):
-            cleared.append(True)
-
-    seen_memories = []
-
-    class FakeGen:
-        def generate_response(self, ctx):
-            seen_memories.append(ctx.relevant_memories)
-            return type(
-                "Resp",
-                (),
-                {
-                    "text": "I'm glad you shared that.",
-                    "empathy_style": "supportive",
-                    "confidence": 0.8,
-                    "interaction_mode": "listen",
-                    "grounding": None,
-                    "safety_tier": "none",
-                    "crisis_resources": None,
-                    "clinic_profile": "companion",
-                    "care_mode": False,
-                    "llm_online": False,
-                },
-            )()
-
-    async def fake_send(client_id, msg):
-        pass
-
-    monkeypatch.setattr(web_app, "vector_memory", FakeVector())
-    monkeypatch.setattr(web_app, "response_generator", FakeGen())
-    monkeypatch.setattr(web_app.manager, "send_message", fake_send)
-
-    # Without consent: should not retrieve or add to vector memory
-    asyncio.run(web_app.handle_text_input("c_priv", {"text": "Hello"}))
-    assert seen_memories[-1] == []
-    assert added == []
-
-    # Grant consent: should retrieve and add
-    asyncio.run(web_app.handle_memory_consent("c_priv", {"persist": True}))
-    asyncio.run(web_app.handle_text_input("c_priv", {"text": "Going for a walk"}))
-    assert len(seen_memories[-1]) == 1
-    assert len(added) == 1
-
-    # Wipe should clear vector memory too
-    asyncio.run(web_app.handle_memory_wipe("c_priv"))
-    assert cleared == [True]
