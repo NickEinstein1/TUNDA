@@ -263,8 +263,12 @@ class SafetyGuard:
         return result
 
     def _classify(self, text: str) -> Tuple[str, Optional[str], float]:
-        if any(p.search(text) for p in self._imminent):
-            return "imminent", "imminent_danger", 0.95
+        if self._is_educational_or_reporting(text):
+            return "none", None, 0.0
+        for pattern in self._imminent:
+            match = pattern.search(text)
+            if match and not self._is_negated_suicidal_match(text, match):
+                return "imminent", "imminent_danger", 0.95
         for pattern in self._self_harm:
             match = pattern.search(text)
             if match and not self._is_negated_suicidal_match(text, match):
@@ -272,6 +276,16 @@ class SafetyGuard:
         if any(p.search(text) for p in self._distress):
             return "distress", "acute_distress", 0.62
         return "none", None, 0.0
+
+    @staticmethod
+    def _is_educational_or_reporting(text: str) -> bool:
+        return bool(
+            re.search(
+                r"\b(article|paper|essay|book|news|movie|show|study|research|podcast|documentary)\s+(about|on)\s+suicide(\s+prevention)?\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
 
     @staticmethod
     def _is_negated_suicidal_match(text: str, match: re.Match) -> bool:

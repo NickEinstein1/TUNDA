@@ -1365,6 +1365,22 @@
                 </label>
                 <div id="clinician-trends">Off until you opt in.</div>
             </div>
+
+            <div id="memory-drawer-card" class="recap-card">
+                <h3><i class="fas fa-brain"></i> What Tunda remembers</h3>
+                <div style="display:flex;gap:6px;margin-bottom:8px;">
+                    <select id="fact-category" style="padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);">
+                        <option value="preference">Preference</option>
+                        <option value="tool">What helps</option>
+                        <option value="trigger">Trigger</option>
+                        <option value="goal">Goal</option>
+                        <option value="note" selected>Note</option>
+                    </select>
+                    <input id="fact-input" type="text" placeholder="e.g. Prefer slow pace" style="flex:1;min-width:0;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);" />
+                    <button type="button" class="consent-btn keep" id="add-fact-btn">Save</button>
+                </div>
+                <div id="memory-facts-list" class="recap-text">Nothing saved yet. Add preferences or helpful tools anytime.</div>
+            </div>
         </div>
     </div>
 
@@ -1436,6 +1452,29 @@
         
         let streamingBubble = null;
         let streamingUserShown = false;
+        let wsTtsQueue = Promise.resolve();
+        let wsTtsActiveGeneration = -1;
+
+        function enqueueWsTtsChunk(message) {
+            if (!message || !message.audio_b64) return;
+            const gen = wsTtsActiveGeneration >= 0 ? wsTtsActiveGeneration : speechGeneration;
+            if (wsTtsActiveGeneration < 0) {
+                wsTtsActiveGeneration = gen;
+                isSpeakingReply = true;
+                tundaAvatar.classList.add('speaking');
+                startBargeInMonitor(gen);
+            }
+            if (message.first) {
+                updateStatus('<i class="fas fa-volume-up"></i> Speaking — talk or tap to interrupt', 'ready');
+            }
+            wsTtsQueue = wsTtsQueue.then(async () => {
+                if (gen !== speechGeneration) return;
+                await playWavBase64(message.audio_b64, gen);
+                if (gen === speechGeneration && message.pause_ms > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, Number(message.pause_ms)));
+                }
+            }).catch(() => {});
+        }
 
         function handleWebSocketMessage(message) {
             switch(message.type) {
@@ -1443,6 +1482,7 @@
                     updateStatus(`<i class="fas fa-play"></i> Session started with Tunda`, 'success');
                     applyMemoryStatus(message.memory);
                     showResumeOffer(message.resume);
+                    renderMemoryFacts(message.facts || []);
                     break;
                 case 'processing':
                     const stage = message.stage.replace('_', ' ');
@@ -1463,6 +1503,9 @@
                     const bodyDiv = streamingBubble.querySelector('.message-body') || streamingBubble.children[1];
                     if (bodyDiv) bodyDiv.textContent = streamingBubble._rawText;
                     chatContainer.scrollTop = chatContainer.scrollHeight;
+                    break;
+                case 'tts_chunk':
+                    enqueueWsTtsChunk(message);
                     break;
                 case 'response':
                     if (!streamingUserShown) {
@@ -1491,16 +1534,32 @@
                     tundaAvatar.classList.remove('listening', 'processing');
                     tundaAvatar.classList.add('speaking');
                     requestEmotionPatterns();
-                    speakResponse(
-                        message.response_text,
-                        message.emotion,
-                        message.interaction_mode,
-                        message.speech,
-                        message.grounding
-                    );
+                    if (message.tts_streamed) {
+                        const gen = wsTtsActiveGeneration >= 0 ? wsTtsActiveGeneration : speechGeneration;
+                        wsTtsQueue.finally(() => {
+                            if (gen === speechGeneration) {
+                                isSpeakingReply = false;
+                                wsTtsActiveGeneration = -1;
+                                stopBargeInMonitor();
+                                tundaAvatar.classList.remove('speaking');
+                            }
+                        });
+                    } else {
+                        speakResponse(
+                            message.response_text,
+                            message.emotion,
+                            message.interaction_mode,
+                            message.speech,
+                            message.grounding
+                        );
+                    }
                     applyMemoryStatus(message.memory);
+                    if (Array.isArray(message.facts)) renderMemoryFacts(message.facts);
                     if (message.recap) setRecapText(message.recap);
                     applyCareBanner(message);
+                    break;
+                case 'memory_facts':
+                    renderMemoryFacts(message.facts || []);
                     break;
                 case 'memory_consent_ack':
                     applyMemoryStatus(message);
@@ -1579,6 +1638,8 @@
 
         function stopSpeaking(startListening) {
             speechGeneration += 1;
+            wsTtsActiveGeneration = -1;
+            wsTtsQueue = Promise.resolve();
             isSpeakingReply = false;
             stopBargeInMonitor();
             stopTtsAudio();
@@ -2025,6 +2086,7 @@
                 payload.clinic_profile = clinicEl.value;
             }
             payload.stream = true;
+            payload.stream_tts = true;
             ws.send(JSON.stringify(payload));
 
             textInput.value = '';
@@ -2079,12 +2141,35 @@
                 });
                 recContext = new AudioContext({ sampleRate: 16000 });
                 const source = recContext.createMediaStreamSource(recStream);
-                recNode = recContext.createScriptProcessor(4096, 1, 1);
-                recNode.onaudioprocess = (event) => {
-                    recBuffers.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-                };
                 const mute = recContext.createGain();
                 mute.gain.value = 0;
+
+                if (recContext.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+                    const workletSrc = `
+                        class TundaCaptureProcessor extends AudioWorkletProcessor {
+                            process(inputs) {
+                                const input = inputs[0];
+                                if (input && input[0] && input[0].length) {
+                                    this.port.postMessage(new Float32Array(input[0]));
+                                }
+                                return true;
+                            }
+                        }
+                        registerProcessor('tunda-capture', TundaCaptureProcessor);
+                    `;
+                    const blobUrl = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' }));
+                    await recContext.audioWorklet.addModule(blobUrl);
+                    URL.revokeObjectURL(blobUrl);
+                    recNode = new AudioWorkletNode(recContext, 'tunda-capture');
+                    recNode.port.onmessage = (event) => {
+                        if (event.data) recBuffers.push(new Float32Array(event.data));
+                    };
+                } else {
+                    recNode = recContext.createScriptProcessor(4096, 1, 1);
+                    recNode.onaudioprocess = (event) => {
+                        recBuffers.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+                    };
+                }
                 source.connect(recNode);
                 recNode.connect(mute);
                 mute.connect(recContext.destination);
@@ -2134,7 +2219,7 @@
             recBuffers = [];
             const wavB64 = encodeWav(samples, sampleRate);
             updateStatus('<i class="fas fa-brain"></i> Transcribing with noise-robust STT...', 'processing');
-            const payload = { type: 'audio_input', audio_b64: wavB64, stream: true };
+            const payload = { type: 'audio_input', audio_b64: wavB64, stream: true, stream_tts: true };
             const rmEl = document.getElementById('response-mode');
             if (rmEl && rmEl.value) payload.response_mode = rmEl.value;
             const regionEl = document.getElementById('help-region');
@@ -2405,6 +2490,47 @@
                 ws.send(JSON.stringify({ type: 'clinician_share', enabled: clinicianShare.checked }));
             });
         }
+        function renderMemoryFacts(facts) {
+            const el = document.getElementById('memory-facts-list');
+            if (!el) return;
+            if (!Array.isArray(facts) || !facts.length) {
+                el.textContent = 'Nothing saved yet. Add preferences or helpful tools anytime.';
+                return;
+            }
+            el.innerHTML = facts.map((fact) => (
+                `<div class="trend-row" style="align-items:center;gap:6px;">
+                    <span><strong>[${escapeHtml(fact.category || 'note')}]</strong> ${escapeHtml(fact.text)}</span>
+                    <button type="button" class="consent-btn forget" data-fact-id="${escapeHtml(fact.id)}" style="padding:2px 7px;font-size:0.75em;">Delete</button>
+                </div>`
+            )).join('');
+            el.querySelectorAll('button[data-fact-id]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    if (ws.readyState !== WebSocket.OPEN) return;
+                    ws.send(JSON.stringify({ type: 'delete_memory_fact', fact_id: btn.getAttribute('data-fact-id') }));
+                });
+            });
+        }
+
+        const addFactBtn = document.getElementById('add-fact-btn');
+        const factInput = document.getElementById('fact-input');
+        const factCategory = document.getElementById('fact-category');
+        if (addFactBtn && factInput) {
+            const submitFact = () => {
+                const text = factInput.value.trim();
+                if (!text || ws.readyState !== WebSocket.OPEN) return;
+                ws.send(JSON.stringify({
+                    type: 'add_memory_fact',
+                    text: text,
+                    category: factCategory ? factCategory.value : 'note',
+                }));
+                factInput.value = '';
+            };
+            addFactBtn.addEventListener('click', submitFact);
+            factInput.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') submitFact();
+            });
+        }
+
         const guideNowBtn = document.getElementById('guide-now');
         if (guideNowBtn) {
             guideNowBtn.addEventListener('click', () => {

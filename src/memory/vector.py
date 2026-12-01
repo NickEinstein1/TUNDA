@@ -173,8 +173,13 @@ class VectorMemory:
         except Exception as e:
             logger.error(f"Failed to flush memory batch: {e}")
 
-    def retrieve_relevant(self, query: str, limit: int = 3) -> List[Dict[str, Any]]:
-        """Retrieve relevant memories for a query."""
+    def retrieve_relevant(
+        self,
+        query: str,
+        limit: int = 3,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Retrieve relevant memories for a query, optionally scoped by metadata filter."""
         if not self.enabled or not self.collection or not query:
             return []
 
@@ -182,16 +187,19 @@ class VectorMemory:
             if getattr(self, "pending", None):
                 self.flush_pending()
             embedding_fn = getattr(self, "embedding_fn", None)
+            query_kwargs: Dict[str, Any] = {"n_results": limit}
+            if where:
+                query_kwargs["where"] = where
             if callable(embedding_fn):
-                results = self.collection.query(
-                    query_embeddings=embedding_fn([query]),
-                    n_results=limit,
-                )
+                query_kwargs["query_embeddings"] = embedding_fn([query])
             else:
-                results = self.collection.query(
-                    query_texts=[query],
-                    n_results=limit,
-                )
+                query_kwargs["query_texts"] = [query]
+
+            try:
+                results = self.collection.query(**query_kwargs)
+            except TypeError:
+                query_kwargs.pop("where", None)
+                results = self.collection.query(**query_kwargs)
 
             memories = []
             documents = results.get("documents") or []
@@ -201,6 +209,8 @@ class VectorMemory:
             if documents and documents[0]:
                 for i, doc in enumerate(documents[0]):
                     meta = dict(metadatas[0][i]) if metadatas and metadatas[0] else {}
+                    if where and any(meta.get(k) != v for k, v in where.items()):
+                        continue
                     enc = meta.pop("enc_text", None)
                     if enc and fernet is not None:
                         try:

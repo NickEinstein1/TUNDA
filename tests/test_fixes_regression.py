@@ -209,6 +209,7 @@ def _load_web_app(monkeypatch, tmp_path):
     import src.response.generator as gen_mod
     import src.speech.synthesis as syn_mod
     import src.memory.conversation as mem_mod
+    import src.memory.vector as vec_mod
     from src.utils.config import config
 
     class _NoopComponent:
@@ -224,11 +225,21 @@ def _load_web_app(monkeypatch, tmp_path):
         def is_llm_available(self):
             return False
 
+        def retrieve_relevant(self, *args, **kwargs):
+            return []
+
+        def add_memory(self, *args, **kwargs):
+            pass
+
+        def clear(self):
+            pass
+
     monkeypatch.setattr(config.performance, "prewarm_models", False)
     monkeypatch.setattr(rec_mod, "SpeechRecognitionPipeline", _NoopComponent)
     monkeypatch.setattr(det_mod, "EmotionDetector", _NoopComponent)
     monkeypatch.setattr(gen_mod, "EmpathicResponseGenerator", _NoopComponent)
     monkeypatch.setattr(syn_mod, "TextToSpeechPipeline", _NoopComponent)
+    monkeypatch.setattr(vec_mod, "VectorMemory", _NoopComponent)
     orig_cm = mem_mod.ConversationMemory
     monkeypatch.setattr(
         mem_mod,
@@ -338,3 +349,188 @@ def test_web_concurrent_clients_do_not_mix_sessions(monkeypatch, tmp_path):
     assert responses["client_2"]["user_name"] == "Bob"
     assert web_app.get_client_memory("client_1").get_user_name() == "Alice"
     assert web_app.get_client_memory("client_2").get_user_name() == "Bob"
+
+
+def test_web_vector_memory_respects_consent_and_wipe(monkeypatch, tmp_path):
+    web_app = _load_web_app(monkeypatch, tmp_path)
+    added = []
+    cleared = []
+
+    class FakeVector:
+        def retrieve_relevant(self, query, limit=3, where=None):
+            return [{"text": "User mentioned feeling calm on walks", "metadata": where or {}}]
+
+        def add_memory(self, text, metadata=None):
+            added.append((text, metadata))
+
+        def clear(self):
+            cleared.append(True)
+
+    seen_memories = []
+
+    class FakeGen:
+        def generate_response(self, ctx):
+            seen_memories.append(ctx.relevant_memories)
+            return type(
+                "Resp",
+                (),
+                {
+                    "text": "I'm glad you shared that.",
+                    "empathy_style": "supportive",
+                    "confidence": 0.8,
+                    "interaction_mode": "listen",
+                    "grounding": None,
+                    "safety_tier": "none",
+                    "crisis_resources": None,
+                    "clinic_profile": "companion",
+                    "care_mode": False,
+                    "llm_online": False,
+                },
+            )()
+
+    async def fake_send(client_id, msg):
+        pass
+
+    monkeypatch.setattr(web_app, "vector_memory", FakeVector())
+    monkeypatch.setattr(web_app, "response_generator", FakeGen())
+    monkeypatch.setattr(web_app.manager, "send_message", fake_send)
+
+    # Without consent: should not retrieve or add to vector memory
+    asyncio.run(web_app.handle_text_input("c_priv", {"text": "Hello"}))
+    assert seen_memories[-1] == []
+    assert added == []
+
+    # Grant consent: should retrieve and add
+    asyncio.run(web_app.handle_memory_consent("c_priv", {"persist": True}))
+    asyncio.run(web_app.handle_text_input("c_priv", {"text": "Going for a walk"}))
+    assert len(seen_memories[-1]) == 1
+    assert seen_memories[-1][0]["metadata"]["session_id"] == "c_priv"
+    assert len(added) == 1
+
+    # Wipe should clear vector memory too
+    asyncio.run(web_app.handle_memory_wipe("c_priv"))
+    assert cleared == [True]
+
+
+def test_vector_memory_scopes_by_where_filter():
+    vm = VectorMemory.__new__(VectorMemory)
+    vm.enabled = True
+    vm.client = None
+    vm.embedding_fn = None
+    vm._fernet = None
+    vm.collection = _FakeCollection()
+    vm.pending = []
+    vm.pending_lock = __import__("threading").Lock()
+    vm.batch_embeddings = False
+    vm.batch_size = 8
+    vm.batch_flush_seconds = 1.5
+    vm.max_items = 100
+    vm.prune_to = 80
+    vm.prune_strategy = "global"
+    vm.importance_threshold = 0.0
+
+    vm.add_memory("Session one quiet walk memory", {"emotion": "calm", "session_id": "s1"})
+    vm.add_memory("Session two work stress memory", {"emotion": "anxious", "session_id": "s2"})
+
+    s1_hits = vm.retrieve_relevant("memory", limit=5, where={"session_id": "s1"})
+    assert len(s1_hits) == 1
+    assert s1_hits[0]["metadata"]["session_id"] == "s1"
+
+
+def test_structured_memory_facts_and_rolling_summary(tmp_path):
+    key = Fernet.generate_key()
+    mem = ConversationMemory(
+        conversation_file=str(tmp_path / "conversations.json"),
+        memory_key=key,
+    )
+    mem.start_new_session("s_facts")
+    mem.set_persist_consent(True)
+
+    fact = mem.add_remembered_fact("Prefer gentle, brief replies", category="preference")
+    assert fact is not None
+    assert len(mem.list_remembered_facts()) == 1
+    assert "remembered_facts" in mem.get_user_preferences()
+
+    for i in range(6):
+        mem.add_conversation_turn(
+            user_text=f"Turn {i}: work has been tiring lately",
+            user_emotion="sad",
+            user_confidence=0.8,
+            assistant_response="I hear you.",
+            empathy_style="supportive",
+            response_confidence=0.8,
+        )
+
+    ctx = mem.get_conversation_context(window_size=3)
+    assert ctx[0]["user"] == "(earlier in this visit)"
+    assert "work" in ctx[0]["assistant"]
+
+    reloaded = ConversationMemory(
+        conversation_file=str(tmp_path / "conversations.json"),
+        memory_key=key,
+    )
+    assert len(reloaded.get_all_sessions()[0].remembered_facts) == 1
+    assert mem.remove_remembered_fact(fact["id"]) is True
+    assert mem.list_remembered_facts() == []
+
+
+def test_web_ws_streams_tts_chunks_and_memory_facts(monkeypatch, tmp_path):
+    web_app = _load_web_app(monkeypatch, tmp_path)
+    sent = []
+
+    class FakeGen:
+        def stream_response_events(self, ctx):
+            yield {"type": "token", "delta": "I hear you."}
+            yield {"type": "sentence", "text": "I hear you.", "pause_ms": 0}
+            yield {
+                "type": "final",
+                "response": type(
+                    "Resp",
+                    (),
+                    {
+                        "text": "I hear you.",
+                        "empathy_style": "supportive",
+                        "confidence": 0.9,
+                        "interaction_mode": "listen",
+                        "grounding": None,
+                        "safety_tier": "none",
+                        "crisis_resources": None,
+                        "clinic_profile": "companion",
+                        "care_mode": False,
+                        "llm_online": False,
+                    },
+                )(),
+            }
+
+    class FakeTTS:
+        def synthesize(self, text, emotion=None):
+            return type(
+                "Synth",
+                (),
+                {
+                    "audio": np.ones(160, dtype=np.float32) * 0.1,
+                    "sample_rate": 16000,
+                    "voice_used": "fake",
+                    "success": True,
+                },
+            )()
+
+    async def fake_send(client_id, msg):
+        sent.append(msg)
+
+    monkeypatch.setattr(web_app, "response_generator", FakeGen())
+    monkeypatch.setattr(web_app, "tts_pipeline", FakeTTS())
+    monkeypatch.setattr(web_app.manager, "send_message", fake_send)
+
+    asyncio.run(web_app.handle_add_memory_fact("c_ws", {"text": "Box breathing helps", "category": "tool"}))
+    asyncio.run(web_app.handle_text_input("c_ws", {"text": "Hi", "stream": True, "stream_tts": True}))
+
+    types = [m["type"] for m in sent]
+    assert "memory_facts" in types
+    assert "response_chunk" in types
+    assert "tts_chunk" in types
+    final_msg = next(m for m in sent if m["type"] == "response")
+    assert final_msg["streamed"] is True
+    assert final_msg["tts_streamed"] is True
+    assert isinstance(final_msg["latency_ms"], float)
+    assert len(final_msg["facts"]) == 1

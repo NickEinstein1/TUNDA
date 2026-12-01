@@ -5,6 +5,7 @@ Web interface for the Empathic Voice Companion.
 
 import sys
 import logging
+import time
 from pathlib import Path
 import json
 import asyncio
@@ -33,7 +34,7 @@ from src.emotion.detector import EmotionDetector
 from src.response.generator import EmpathicResponseGenerator, ResponseContext
 from src.speech.synthesis import TextToSpeechPipeline
 from src.speech.voice import speech_settings_for
-from src.speech.stream import wav_bytes_to_float
+from src.speech.stream import float_to_wav_bytes, wav_bytes_to_float
 from src.memory.conversation import ConversationMemory
 from src.memory.vector import VectorMemory
 
@@ -296,6 +297,35 @@ async def get_memory_status():
     return status
 
 
+@app.get("/api/memory/facts")
+async def get_memory_facts(client_id: Optional[str] = None):
+    mem = client_memories.get(client_id) if client_id else conversation_memory
+    if not mem:
+        return {"facts": []}
+    return {"facts": mem.list_remembered_facts()}
+
+
+@app.post("/api/memory/facts")
+async def add_memory_fact(request: Request, client_id: Optional[str] = None):
+    body = await request.json()
+    mem = get_client_memory(client_id) if client_id else conversation_memory
+    if not mem:
+        return JSONResponse({"error": "memory_unavailable"}, status_code=503)
+    fact = mem.add_remembered_fact(body.get("text", ""), category=body.get("category", "note"))
+    if not fact:
+        return JSONResponse({"error": "empty_fact"}, status_code=400)
+    return {"fact": fact, "facts": mem.list_remembered_facts()}
+
+
+@app.delete("/api/memory/facts/{fact_id}")
+async def delete_memory_fact(fact_id: str, client_id: Optional[str] = None):
+    mem = client_memories.get(client_id) if client_id else conversation_memory
+    if not mem:
+        return {"deleted": False, "facts": []}
+    deleted = mem.remove_remembered_fact(fact_id)
+    return {"deleted": deleted, "facts": mem.list_remembered_facts()}
+
+
 @app.get("/api/crisis-regions")
 async def get_crisis_regions():
     """Local emergency and crisis numbers by region."""
@@ -361,6 +391,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
             "session_id": session_id,
             "memory": client_mem.consent_status(),
             "resume": client_mem.last_persisted_preview(),
+            "facts": client_mem.list_remembered_facts(),
         })
 
     try:
@@ -403,6 +434,12 @@ async def handle_websocket_message(client_id: str, message: dict):
         await handle_get_clinician_trends(client_id)
     elif message_type == "memory_wipe":
         await handle_memory_wipe(client_id)
+    elif message_type == "get_memory_facts":
+        await handle_get_memory_facts(client_id)
+    elif message_type == "add_memory_fact":
+        await handle_add_memory_fact(client_id, message)
+    elif message_type == "delete_memory_fact":
+        await handle_delete_memory_fact(client_id, message)
     else:
         await manager.send_message(client_id, {
             "type": "error",
@@ -494,10 +531,16 @@ async def handle_text_input(client_id: str, message: dict):
             if client_mem:
                 client_mem.update_user_preferences({"clinic_profile": clinic_profile})
 
+        turn_started = time.perf_counter()
         relevant_memories = []
         if vector_memory and client_mem and client_mem.may_persist():
             limit = int(getattr(config.memory, "retrieval_limit", 3))
-            relevant_memories = vector_memory.retrieve_relevant(user_text, limit=limit) or []
+            relevant_memories = (
+                vector_memory.retrieve_relevant(
+                    user_text, limit=limit, where={"session_id": client_id}
+                )
+                or []
+            )
 
         response_context = ResponseContext(
             user_text=user_text,
@@ -512,10 +555,18 @@ async def handle_text_input(client_id: str, message: dict):
         wants_stream = bool(message.get("stream", False)) and hasattr(
             response_generator, "stream_response_events"
         )
+        wants_tts_stream = (
+            wants_stream
+            and bool(message.get("stream_tts", False))
+            and tts_pipeline is not None
+        )
         empathic_response = None
+        tts_idx = 0
+        tts_started = time.perf_counter()
         if wants_stream:
             for event in response_generator.stream_response_events(response_context):
-                if event.get("type") == "token":
+                ev_type = event.get("type")
+                if ev_type == "token":
                     await manager.send_message(client_id, {
                         "type": "response_chunk",
                         "trace_id": trace_id,
@@ -524,11 +575,41 @@ async def handle_text_input(client_id: str, message: dict):
                         "emotion": emotion_result["emotion"],
                         "emotion_confidence": emotion_result["confidence"],
                     })
-                elif event.get("type") == "final":
+                elif ev_type == "sentence" and wants_tts_stream:
+                    sentence_text = (event.get("text") or "").strip()
+                    if sentence_text:
+                        try:
+                            synth = await asyncio.to_thread(
+                                tts_pipeline.synthesize,
+                                sentence_text,
+                                emotion_result["emotion"],
+                            )
+                            if synth.success and len(synth.audio) > 0:
+                                wav = float_to_wav_bytes(synth.audio, synth.sample_rate)
+                                await manager.send_message(client_id, {
+                                    "type": "tts_chunk",
+                                    "trace_id": trace_id,
+                                    "index": tts_idx,
+                                    "first": tts_idx == 0,
+                                    "text": sentence_text,
+                                    "pause_ms": int(event.get("pause_ms") or 0),
+                                    "sample_rate": synth.sample_rate,
+                                    "audio_b64": base64.b64encode(wav).decode("ascii"),
+                                })
+                                if tts_idx == 0:
+                                    latency_manager.observe(
+                                        "tts_ttfa",
+                                        (time.perf_counter() - tts_started) * 1000.0,
+                                    )
+                                tts_idx += 1
+                        except Exception as exc:
+                            logger.warning(f"WS TTS chunk failed: {exc}")
+                elif ev_type == "final":
                     empathic_response = event["response"]
         if empathic_response is None:
             empathic_response = response_generator.generate_response(response_context)
         log_event(logger, "web_response", trace_id, response=empathic_response.text[:200])
+        total_ms = round((time.perf_counter() - turn_started) * 1000.0, 1)
 
         # Update the last conversation turn with the response
         if client_mem:
@@ -550,6 +631,7 @@ async def handle_text_input(client_id: str, message: dict):
         await manager.send_message(client_id, {
             "type": "response",
             "streamed": wants_stream,
+            "tts_streamed": tts_idx > 0,
             "user_text": user_text,
             "emotion": emotion_result["emotion"],
             "emotion_confidence": emotion_result["confidence"],
@@ -567,10 +649,12 @@ async def handle_text_input(client_id: str, message: dict):
             "safety_tier": empathic_response.safety_tier,
             "crisis_resources": empathic_response.crisis_resources,
             "memory": client_mem.consent_status() if client_mem else None,
+            "facts": client_mem.list_remembered_facts() if client_mem else [],
             "recap": client_mem.shareable_recap() if client_mem else "",
             "clinic_profile": empathic_response.clinic_profile,
             "care_mode": empathic_response.care_mode,
             "llm_online": empathic_response.llm_online,
+            "latency_ms": total_ms,
         })
         
     except Exception as e:
@@ -629,6 +713,7 @@ async def handle_audio_input(client_id: str, message: dict):
         extra["text"] = user_text
         extra["asr_confidence"] = asr_confidence
         extra["stream"] = bool(message.get("stream", False))
+        extra["stream_tts"] = bool(message.get("stream_tts", False))
         if audio_prediction is not None:
             extra["audio_prediction"] = audio_prediction
         await handle_text_input(client_id, extra)
@@ -774,6 +859,38 @@ async def handle_get_emotion_patterns(client_id: str):
     await manager.send_message(client_id, {
         "type": "emotion_patterns",
         "patterns": patterns
+    })
+
+
+async def handle_get_memory_facts(client_id: str):
+    client_mem = get_client_memory(client_id)
+    facts = client_mem.list_remembered_facts() if client_mem else []
+    await manager.send_message(client_id, {"type": "memory_facts", "facts": facts})
+
+
+async def handle_add_memory_fact(client_id: str, message: dict):
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
+        return
+    fact = client_mem.add_remembered_fact(
+        message.get("text", ""), category=message.get("category", "note")
+    )
+    await manager.send_message(client_id, {
+        "type": "memory_facts",
+        "added": fact,
+        "facts": client_mem.list_remembered_facts(),
+    })
+
+
+async def handle_delete_memory_fact(client_id: str, message: dict):
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
+        return
+    removed = client_mem.remove_remembered_fact(message.get("fact_id", ""))
+    await manager.send_message(client_id, {
+        "type": "memory_facts",
+        "deleted": removed,
+        "facts": client_mem.list_remembered_facts(),
     })
 
 

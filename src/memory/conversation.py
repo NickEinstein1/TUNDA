@@ -11,7 +11,7 @@ import threading
 
 from ..utils.config import config
 from .crypto import EncryptedJsonStore, crypto_available
-from .continuity import build_shareable_recap, clinician_trends
+from .continuity import build_shareable_recap, clinician_trends, extract_themes
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,8 @@ class ConversationSession:
     safety_flags: List[str] = field(default_factory=list)
     tools_used: List[str] = field(default_factory=list)
     clinician_share: bool = False
+    remembered_facts: List[Dict[str, str]] = field(default_factory=list)
+    rolling_summary: str = ""
 
 
 _REMEMBER_CUES = re.compile(
@@ -221,6 +223,7 @@ class ConversationMemory:
             if preferences:
                 self.current_session.user_preferences.update(preferences)
 
+            self._refresh_rolling_summary_unlocked()
             self._apply_spoken_consent(user_text)
 
             # Auto-save only after explicit persist consent
@@ -289,31 +292,95 @@ class ConversationMemory:
                 self.current_session.user_preferences.pop("response_mode", None)
     
     def get_conversation_context(self, window_size: Optional[int] = None) -> List[Dict[str, str]]:
-        """Get recent conversation context."""
+        """Get recent conversation context including rolling summary when present."""
+        with self.lock:
+            if not self.current_session:
+                return []
+
+            window_size = window_size or self.config.context_window
+            recent_turns = self.current_session.turns[-window_size:]
+
+            context = []
+            recap = self.current_session.user_preferences.get("resume_recap")
+            if recap:
+                context.append({
+                    "user": "(last visit recap)",
+                    "assistant": recap,
+                    "emotion": "neutral",
+                    "timestamp": self.current_session.start_time,
+                })
+            if self.current_session.rolling_summary and len(self.current_session.turns) > window_size:
+                context.append({
+                    "user": "(earlier in this visit)",
+                    "assistant": self.current_session.rolling_summary,
+                    "emotion": "neutral",
+                    "timestamp": self.current_session.start_time,
+                })
+            for turn in recent_turns:
+                context.append({
+                    'user': turn.user_text,
+                    'assistant': turn.assistant_response,
+                    'emotion': turn.user_emotion,
+                    'timestamp': turn.timestamp
+                })
+
+            return context
+
+    def _refresh_rolling_summary_unlocked(self) -> None:
+        if not self.current_session or not self.current_session.turns:
+            return
+        turns = self.current_session.turns
+        themes = extract_themes(t.user_text for t in turns)
+        emotions = [t.user_emotion for t in turns[-6:]]
+        top_emotion = max(set(emotions), key=emotions.count) if emotions else "neutral"
+        theme_str = ", ".join(themes) if themes else "general check-in"
+        self.current_session.rolling_summary = (
+            f"Earlier across {len(turns)} turn(s): themes ({theme_str}), recent mood mostly {top_emotion}."
+        )
+
+    def add_remembered_fact(self, text: str, category: str = "note") -> Optional[Dict[str, str]]:
+        """Store an explicit user-editable memory fact for this session."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return None
+        cat = (category or "note").strip().lower()
+        if cat not in {"preference", "trigger", "tool", "goal", "note"}:
+            cat = "note"
         if not self.current_session:
-            return []
-        
-        window_size = window_size or self.config.context_window
-        recent_turns = self.current_session.turns[-window_size:]
-        
-        context = []
-        recap = self.current_session.user_preferences.get("resume_recap")
-        if recap:
-            context.append({
-                "user": "(last visit recap)",
-                "assistant": recap,
-                "emotion": "neutral",
-                "timestamp": self.current_session.start_time,
-            })
-        for turn in recent_turns:
-            context.append({
-                'user': turn.user_text,
-                'assistant': turn.assistant_response,
-                'emotion': turn.user_emotion,
-                'timestamp': turn.timestamp
-            })
-        
-        return context
+            self.start_new_session()
+        with self.lock:
+            fact = {
+                "id": f"fact_{len(self.current_session.remembered_facts) + 1}_{int(datetime.now().timestamp() * 1000)}",
+                "category": cat,
+                "text": cleaned[:240],
+            }
+            self.current_session.remembered_facts.append(fact)
+            if self._should_persist_unlocked():
+                self._upsert_session_unlocked(self.current_session)
+                self._save_conversations()
+            return dict(fact)
+
+    def remove_remembered_fact(self, fact_id: str) -> bool:
+        """Delete a remembered fact by ID."""
+        if not self.current_session or not fact_id:
+            return False
+        with self.lock:
+            before = len(self.current_session.remembered_facts)
+            self.current_session.remembered_facts = [
+                f for f in self.current_session.remembered_facts if f.get("id") != fact_id
+            ]
+            removed = len(self.current_session.remembered_facts) < before
+            if removed and self._should_persist_unlocked():
+                self._upsert_session_unlocked(self.current_session)
+                self._save_conversations()
+            return removed
+
+    def list_remembered_facts(self) -> List[Dict[str, str]]:
+        """Return user-inspectable remembered facts for the current session."""
+        with self.lock:
+            if not self.current_session:
+                return []
+            return [dict(f) for f in self.current_session.remembered_facts]
     
     def get_emotion_patterns(self) -> Dict[str, Any]:
         """Analyze emotion patterns from history."""
@@ -367,10 +434,14 @@ class ConversationMemory:
     
     def get_user_preferences(self) -> Dict[str, Any]:
         """Get user preferences from current session."""
-        if not self.current_session:
-            return {}
-        
-        return self.current_session.user_preferences.copy()
+        with self.lock:
+            if not self.current_session:
+                return {}
+
+            prefs = self.current_session.user_preferences.copy()
+            if self.current_session.remembered_facts:
+                prefs["remembered_facts"] = [dict(f) for f in self.current_session.remembered_facts]
+            return prefs
     
     def update_user_preferences(self, preferences: Dict[str, Any]):
         """Update user preferences."""
@@ -608,6 +679,8 @@ class ConversationMemory:
                     safety_flags=session_data.get('safety_flags', []) or [],
                     tools_used=session_data.get('tools_used', []) or [],
                     clinician_share=bool(session_data.get('clinician_share', False)),
+                    remembered_facts=session_data.get('remembered_facts', []) or [],
+                    rolling_summary=session_data.get('rolling_summary', '') or '',
                 )
                 conversations.append(session)
             

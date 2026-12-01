@@ -428,7 +428,9 @@ class EmpathicResponseGenerator:
             latency_manager.observe("llm", (time.time() - start) * 1000.0)
 
     def stream_response_events(self, context: ResponseContext) -> Iterator[Dict[str, Any]]:
-        """Stream token events followed by a final validated EmpathicResponse event."""
+        """Stream sentence-buffered, guardrail-validated chunks followed by final EmpathicResponse."""
+        import re
+
         start_time = time.time()
         try:
             if self.lazy_load and self.llm_provider is None:
@@ -437,6 +439,7 @@ class EmpathicResponseGenerator:
             if safety.is_crisis:
                 text = safety.response or "I'm here for you."
                 yield {"type": "token", "delta": text}
+                yield {"type": "sentence", "text": text, "pause_ms": 360}
                 yield {
                     "type": "final",
                     "response": EmpathicResponse(
@@ -461,8 +464,17 @@ class EmpathicResponseGenerator:
             llm_online = self.is_llm_available()
 
             if grounding_script:
+                payload = grounding_script.to_payload()
                 spoken = grounding_script.spoken_text()
                 yield {"type": "token", "delta": spoken}
+                for step in payload.get("steps", []):
+                    step_text = (step.get("text") or "").strip()
+                    if step_text:
+                        yield {
+                            "type": "sentence",
+                            "text": step_text,
+                            "pause_ms": int(step.get("pause_ms") or 900),
+                        }
                 yield {
                     "type": "final",
                     "response": EmpathicResponse(
@@ -474,7 +486,7 @@ class EmpathicResponseGenerator:
                         follow_up_suggested=False,
                         interaction_mode=context.interaction_mode,
                         safety_tier=safety.tier,
-                        grounding=grounding_script.to_payload(),
+                        grounding=payload,
                         clinic_profile=clinic.profile_id,
                         care_mode=clinic.care_mode,
                         llm_online=llm_online,
@@ -485,13 +497,37 @@ class EmpathicResponseGenerator:
             if clinic.care_mode and not llm_online:
                 resp = self._offline_care_response(context, clinic, start_time, safety)
                 yield {"type": "token", "delta": resp.text}
+                yield {"type": "sentence", "text": resp.text, "pause_ms": 0}
                 yield {"type": "final", "response": resp}
                 return
 
             pattern = self.empathy_patterns.get_pattern(context.emotion, context.empathy_style)
-            chunks: List[str] = []
+            emitted_parts: List[str] = []
+
+            def _emit_guarded(candidate: str):
+                cleaned = candidate.strip()
+                if not cleaned:
+                    return
+                guard = enforce_response_guardrails(
+                    cleaned,
+                    emotion=context.emotion,
+                    interaction_mode=context.interaction_mode,
+                    clinic=clinic,
+                )
+                safe_part = guard.text.strip()
+                if not safe_part:
+                    return
+                # Avoid duplicating fallback if guardrail replaced an empty/bad single sentence twice
+                if emitted_parts and safe_part == emitted_parts[-1]:
+                    return
+                prefix = " " if emitted_parts else ""
+                emitted_parts.append(safe_part)
+                yield {"type": "token", "delta": f"{prefix}{safe_part}"}
+                yield {"type": "sentence", "text": safe_part, "pause_ms": 0}
+
             if llm_online:
                 prompt = self._create_llm_prompt(context, pattern, clinic)
+                buf = ""
                 for token in self.llm_provider.generate_response_stream(
                     prompt,
                     temperature=clinic.temperature,
@@ -499,36 +535,54 @@ class EmpathicResponseGenerator:
                     top_p=self.config.top_p,
                     repeat_penalty=self.config.repeat_penalty,
                 ):
-                    if token:
-                        chunks.append(token)
-                        yield {"type": "token", "delta": token}
-                response_text = self._clean_response("".join(chunks))
+                    if not token:
+                        continue
+                    buf += token
+                    while True:
+                        match = re.search(r"[.!?](?:\s|$)", buf)
+                        if not match:
+                            break
+                        cut = match.end()
+                        sentence = buf[:cut].strip()
+                        buf = buf[cut:]
+                        if "\n" in sentence:
+                            sentence = sentence.split("\n")[0].strip()
+                            buf = ""
+                        for ev in _emit_guarded(sentence):
+                            yield ev
+                        if len(" ".join(emitted_parts)) >= 280:
+                            buf = ""
+                            break
+                if buf.strip() and len(" ".join(emitted_parts)) < 280:
+                    tail = buf.strip().split("\n")[0].strip()
+                    for ev in _emit_guarded(tail):
+                        yield ev
+
+                response_text = self._clean_response(" ".join(emitted_parts))
                 if not response_text:
-                    response_text = (
+                    fallback_text = (
                         OFFLINE_CARE_MESSAGE
                         if clinic.care_mode or not clinic.allow_template_fallback
                         else self._generate_template_response(context, pattern)
                     )
-                    yield {"type": "token", "delta": response_text}
-                else:
-                    guard = enforce_response_guardrails(
-                        response_text,
-                        emotion=context.emotion,
-                        interaction_mode=context.interaction_mode,
-                        clinic=clinic,
-                    )
-                    response_text = guard.text
+                    yield {"type": "token", "delta": fallback_text}
+                    yield {"type": "sentence", "text": fallback_text, "pause_ms": 0}
+                    response_text = fallback_text
             elif clinic.allow_template_fallback:
                 response_text = self._generate_template_response(context, pattern)
                 yield {"type": "token", "delta": response_text}
+                yield {"type": "sentence", "text": response_text, "pause_ms": 0}
             else:
                 resp = self._offline_care_response(context, clinic, start_time, safety)
                 yield {"type": "token", "delta": resp.text}
+                yield {"type": "sentence", "text": resp.text, "pause_ms": 0}
                 yield {"type": "final", "response": resp}
                 return
 
             if safety.support_note:
                 response_text = f"{response_text.rstrip()}{safety.support_note}"
+                yield {"type": "token", "delta": safety.support_note}
+                yield {"type": "sentence", "text": safety.support_note.strip(), "pause_ms": 0}
 
             yield {
                 "type": "final",
@@ -551,6 +605,7 @@ class EmpathicResponseGenerator:
             logger.error(f"stream_response_events failed: {e}")
             fallback = self._generate_fallback_response(context, time.time() - start_time)
             yield {"type": "token", "delta": fallback.text}
+            yield {"type": "sentence", "text": fallback.text, "pause_ms": 0}
             yield {"type": "final", "response": fallback}
         finally:
             latency_manager.observe("llm", (time.time() - start_time) * 1000.0)
@@ -600,7 +655,7 @@ class EmpathicResponseGenerator:
             for exchange in recent_history:
                 history_text += f"User: {exchange.get('user', '')}\nAssistant: {exchange.get('assistant', '')}\n"
         
-        # Build relevant memories context
+        # Build relevant memories & user-stated facts context
         memories_text = ""
         if context.relevant_memories:
             max_memories = config.get("response_generation.max_memories", 3)
@@ -608,6 +663,12 @@ class EmpathicResponseGenerator:
                 text = memory.get("text", "")
                 if text:
                     memories_text += f"- {text}\n"
+        facts = context.user_preferences.get("remembered_facts") or []
+        if facts:
+            for fact in facts[:4]:
+                ftext = fact.get("text", "") if isinstance(fact, dict) else str(fact)
+                if ftext:
+                    memories_text += f"- [{fact.get('category', 'note') if isinstance(fact, dict) else 'note'}] {ftext}\n"
 
         # Create prompt
         tone = context.user_preferences.get("tone")
