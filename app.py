@@ -28,6 +28,7 @@ from src.utils.config import config
 from src.utils.performance import latency_manager, get_gpu_stats
 from src.utils.tracing import new_trace_id, log_event
 from src.emotion.fusion import EmotionFusion
+from src.emotion.text_classifier import TextEmotionClassifier
 from src.emotion.types import EmotionPrediction
 from src.speech.recognition import SpeechRecognitionPipeline
 from src.emotion.detector import EmotionDetector
@@ -37,6 +38,12 @@ from src.speech.voice import speech_settings_for
 from src.speech.stream import float_to_wav_bytes, wav_bytes_to_float
 from src.memory.conversation import ConversationMemory
 from src.memory.vector import VectorMemory
+from src.server.security import (
+    SlidingWindowRateLimiter,
+    validate_audio_b64_payload,
+    validate_text_payload,
+)
+from src.server.session_store import ConnectionManager, TurnControlRegistry
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -114,8 +121,14 @@ async def stt_from_wav(request: Request):
     """Transcribe a 16-bit WAV body (base64) with denoise + distress prompt."""
     if not speech_recognizer:
         return JSONResponse({"error": "stt_unavailable"}, status_code=503)
+    client_host = request.client.host if request.client else "http"
+    if not rate_limiter.allow(f"http:{client_host}"):
+        return JSONResponse({"error": "rate_limited"}, status_code=429)
     body = await request.json()
     b64 = body.get("audio_b64") or ""
+    ok, err = validate_audio_b64_payload(b64)
+    if not ok:
+        return JSONResponse({"error": err}, status_code=413)
     try:
         wav = base64.b64decode(b64)
         audio = wav_bytes_to_float(wav, target_rate=16000)
@@ -153,28 +166,13 @@ templates = Jinja2Templates(directory=templates_dir)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
 
-class ConnectionManager:
-    """Manage WebSocket connections."""
-    
-    def __init__(self):
-        self.active_connections: Dict[str, WebSocket] = {}
-    
-    async def connect(self, websocket: WebSocket, client_id: str):
-        await websocket.accept()
-        self.active_connections[client_id] = websocket
-        logger.info(f"Client {client_id} connected")
-    
-    def disconnect(self, client_id: str):
-        if client_id in self.active_connections:
-            del self.active_connections[client_id]
-            logger.info(f"Client {client_id} disconnected")
-    
-    async def send_message(self, client_id: str, message: dict):
-        if client_id in self.active_connections:
-            await self.active_connections[client_id].send_text(json.dumps(message))
-
-
 manager = ConnectionManager()
+turn_controls = TurnControlRegistry()
+rate_limiter = SlidingWindowRateLimiter(
+    max_per_minute=int(config.get("api.max_requests_per_minute", 60) or 60),
+    enabled=bool(config.get("api.rate_limiting", True)),
+)
+text_emotion_classifier = TextEmotionClassifier()
 client_memories: Dict[str, ConversationMemory] = {}
 client_memories_lock = threading.Lock()
 
@@ -398,10 +396,16 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
         while True:
             data = await websocket.receive_text()
             message = json.loads(data)
-            await handle_websocket_message(client_id, message)
+            msg_type = message.get("type")
+            if msg_type in {"text_input", "audio_input"}:
+                task = asyncio.create_task(handle_websocket_message(client_id, message))
+                turn_controls.begin_turn(client_id, task)
+            else:
+                await handle_websocket_message(client_id, message)
     except WebSocketDisconnect:
         pass
     finally:
+        turn_controls.cancel_turn(client_id)
         manager.disconnect(client_id)
         if client_mem:
             client_mem.end_current_session()
@@ -416,6 +420,8 @@ async def handle_websocket_message(client_id: str, message: dict):
         await handle_text_input(client_id, message)
     elif message_type == "audio_input":
         await handle_audio_input(client_id, message)
+    elif message_type == "barge_in":
+        await handle_barge_in(client_id)
     elif message_type == "get_emotion_patterns":
         await handle_get_emotion_patterns(client_id)
     elif message_type == "emotion_feedback":
@@ -447,11 +453,30 @@ async def handle_websocket_message(client_id: str, message: dict):
         })
 
 
+async def handle_barge_in(client_id: str):
+    """Cancel any in-flight generation or TTS streaming for this client."""
+    cancelled = turn_controls.cancel_turn(client_id)
+    await manager.send_message(client_id, {
+        "type": "barge_in_ack",
+        "cancelled": cancelled,
+    })
+
+
 async def handle_text_input(client_id: str, message: dict):
     """Handle text input from user."""
+    cancel_event = turn_controls.begin_turn(client_id, asyncio.current_task())
     try:
         user_text = message.get("text", "").strip()
-        if not user_text:
+        ok, err = validate_text_payload(user_text)
+        if not ok:
+            if err != "empty_text":
+                await manager.send_message(client_id, {"type": "error", "message": err})
+            return
+        if not rate_limiter.allow(f"ws:{client_id}"):
+            await manager.send_message(client_id, {
+                "type": "error",
+                "message": "You're sending messages very quickly. Take a slow breath and try again in a moment.",
+            })
             return
         trace_id = new_trace_id()
         log_event(logger, "web_text_received", trace_id, client_id=client_id, text=user_text)
@@ -467,6 +492,7 @@ async def handle_text_input(client_id: str, message: dict):
             "stage": "emotion_detection"
         })
 
+        emo_started = time.perf_counter()
         audio_prediction = message.get("audio_prediction")
         asr_confidence = float(message.get("asr_confidence", 1.0))
         if isinstance(audio_prediction, EmotionPrediction):
@@ -494,6 +520,7 @@ async def handle_text_input(client_id: str, message: dict):
                     text_pred, user_text, 1.0, text_boost=boost
                 )
                 emotion_result = {"emotion": fused.emotion, "confidence": fused.confidence}
+        latency_manager.observe("emotion_web", (time.perf_counter() - emo_started) * 1000.0)
 
         # Save to conversation memory first to extract name
         if client_mem:
@@ -565,6 +592,9 @@ async def handle_text_input(client_id: str, message: dict):
         tts_started = time.perf_counter()
         if wants_stream:
             for event in response_generator.stream_response_events(response_context):
+                await asyncio.sleep(0)
+                if cancel_event.is_set():
+                    return
                 ev_type = event.get("type")
                 if ev_type == "token":
                     await manager.send_message(client_id, {
@@ -577,13 +607,15 @@ async def handle_text_input(client_id: str, message: dict):
                     })
                 elif ev_type == "sentence" and wants_tts_stream:
                     sentence_text = (event.get("text") or "").strip()
-                    if sentence_text:
+                    if sentence_text and not cancel_event.is_set():
                         try:
                             synth = await asyncio.to_thread(
                                 tts_pipeline.synthesize,
                                 sentence_text,
                                 emotion_result["emotion"],
                             )
+                            if cancel_event.is_set():
+                                return
                             if synth.success and len(synth.audio) > 0:
                                 wav = float_to_wav_bytes(synth.audio, synth.sample_rate)
                                 await manager.send_message(client_id, {
@@ -606,8 +638,12 @@ async def handle_text_input(client_id: str, message: dict):
                             logger.warning(f"WS TTS chunk failed: {exc}")
                 elif ev_type == "final":
                     empathic_response = event["response"]
+        if cancel_event.is_set():
+            return
         if empathic_response is None:
             empathic_response = response_generator.generate_response(response_context)
+        if cancel_event.is_set():
+            return
         log_event(logger, "web_response", trace_id, response=empathic_response.text[:200])
         total_ms = round((time.perf_counter() - turn_started) * 1000.0, 1)
 
@@ -657,24 +693,33 @@ async def handle_text_input(client_id: str, message: dict):
             "latency_ms": total_ms,
         })
         
+    except asyncio.CancelledError:
+        logger.info("Turn cancelled for client %s (barge-in)", client_id)
     except Exception as e:
         logger.error(f"Error handling text input: {e}")
         await manager.send_message(client_id, {
             "type": "error",
             "message": f"Error processing text: {str(e)}"
         })
+    finally:
+        turn_controls.finish_turn(client_id, cancel_event)
 
 
 async def handle_audio_input(client_id: str, message: dict):
     """Handle audio input from user."""
     try:
+        user_text = (message.get("transcript") or "").strip()
+        b64 = message.get("audio_b64") or message.get("audio") or ""
+        ok, err = validate_audio_b64_payload(b64)
+        if not ok:
+            await manager.send_message(client_id, {"type": "error", "message": err})
+            return
+
         await manager.send_message(client_id, {
             "type": "processing",
             "stage": "audio_processing"
         })
 
-        user_text = (message.get("transcript") or "").strip()
-        b64 = message.get("audio_b64") or message.get("audio")
         audio = None
         asr_confidence = 1.0
         audio_prediction = None
@@ -895,35 +940,11 @@ async def handle_delete_memory_fact(client_id: str, message: dict):
 
 
 def detect_emotion_from_text(text: str) -> dict:
-    """Simple text-based emotion detection for web interface."""
-    text_lower = text.lower()
-    
-    # Simple keyword-based emotion detection
-    emotion_keywords = {
-        'happy': ['happy', 'joy', 'excited', 'great', 'wonderful', 'amazing', 'fantastic', 'love'],
-        'sad': ['sad', 'depressed', 'down', 'upset', 'crying', 'hurt', 'disappointed'],
-        'angry': ['angry', 'mad', 'furious', 'annoyed', 'frustrated', 'hate'],
-        'anxious': ['anxious', 'worried', 'nervous', 'scared', 'afraid', 'stress'],
-        'calm': ['calm', 'peaceful', 'relaxed', 'serene', 'tranquil']
-    }
-    
-    emotion_scores = {}
-    
-    for emotion, keywords in emotion_keywords.items():
-        score = sum(1 for keyword in keywords if keyword in text_lower)
-        if score > 0:
-            emotion_scores[emotion] = score
-    
-    if emotion_scores:
-        detected_emotion = max(emotion_scores, key=emotion_scores.get)
-        confidence = min(0.8, emotion_scores[detected_emotion] * 0.3)  # Simple confidence calculation
-    else:
-        detected_emotion = 'neutral'
-        confidence = 0.5
-    
+    """Negation- and phrase-aware text emotion detection for web interface."""
+    pred = text_emotion_classifier.predict(text)
     return {
-        "emotion": detected_emotion,
-        "confidence": confidence
+        "emotion": pred.emotion,
+        "confidence": pred.confidence,
     }
 
 

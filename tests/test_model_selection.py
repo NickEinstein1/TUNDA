@@ -22,6 +22,7 @@ def test_dynamic_model_switching(monkeypatch):
 
     monkeypatch.setattr(SpeechRecognitionPipeline, "_resolve_device", lambda self: "cuda")
     monkeypatch.setattr(SpeechRecognitionPipeline, "_has_large_stt_budget", lambda self: True)
+    monkeypatch.setattr(SpeechRecognitionPipeline, "_is_latency_sensitive", lambda self: False)
     monkeypatch.setattr(SpeechRecognitionPipeline, "_create_recognizer", fake_create)
 
     pipeline = SpeechRecognitionPipeline()

@@ -1,8 +1,9 @@
-"""Fuse audio emotion with text sentiment."""
+"""Fuse audio emotion with negation- and phrase-aware text affect."""
 
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Optional
 
+from .text_classifier import TextEmotionClassifier
 from .types import EmotionPrediction
 
 
@@ -10,34 +11,20 @@ from .types import EmotionPrediction
 class TextSentiment:
     label: str
     score: float
+    emotion: str = "neutral"
 
 
 class EmotionFusion:
-    def __init__(self):
-        self.positive = {
-            "happy", "joy", "excited", "great", "wonderful", "amazing", "fantastic", "love",
-            "grateful", "relieved", "peaceful", "calm"
-        }
-        self.negative = {
-            "sad", "depressed", "down", "upset", "crying", "hurt", "disappointed", "angry",
-            "mad", "furious", "annoyed", "frustrated", "anxious", "worried", "nervous",
-            "scared", "afraid", "stress", "tired"
-        }
+    def __init__(self, text_classifier: Optional[TextEmotionClassifier] = None):
+        self.text_classifier = text_classifier or TextEmotionClassifier()
 
     def analyze_text(self, text: str) -> TextSentiment:
-        if not text:
-            return TextSentiment(label="neutral", score=0.0)
-        words = [w.strip(".,!?;:") for w in text.lower().split()]
-        pos = sum(1 for w in words if w in self.positive)
-        neg = sum(1 for w in words if w in self.negative)
-        score = 0.0
-        if pos > neg:
-            score = min(1.0, pos / max(1, len(words)))
-            return TextSentiment(label="positive", score=score)
-        if neg > pos:
-            score = min(1.0, neg / max(1, len(words)))
-            return TextSentiment(label="negative", score=score)
-        return TextSentiment(label="neutral", score=0.0)
+        pred = self.text_classifier.predict(text)
+        if pred.emotion in {"happy", "calm"}:
+            return TextSentiment(label="positive", score=pred.confidence, emotion=pred.emotion)
+        if pred.emotion in {"sad", "angry", "anxious"}:
+            return TextSentiment(label="negative", score=pred.confidence, emotion=pred.emotion)
+        return TextSentiment(label="neutral", score=0.0, emotion="neutral")
 
     def fuse(
         self,
@@ -46,7 +33,7 @@ class EmotionFusion:
         asr_confidence: float,
         text_boost: float = 0.0,
     ) -> EmotionPrediction:
-        """Fuse audio-based emotion with text; text_boost (0–~0.5) trusts words more (user calibration)."""
+        """Fuse audio-based emotion with text; text_boost (0–~0.45) trusts words more (user calibration)."""
         sentiment = self.analyze_text(text)
         text_emotion = self._map_sentiment_to_emotion(sentiment, text)
         audio_weight = 1.0 - min(0.8, max(0.0, asr_confidence))
@@ -79,12 +66,10 @@ class EmotionFusion:
         )
 
     def _map_sentiment_to_emotion(self, sentiment: TextSentiment, text: str) -> Optional[str]:
+        if sentiment.emotion and sentiment.emotion != "neutral":
+            return sentiment.emotion
         if sentiment.label == "positive":
             return "happy"
         if sentiment.label == "negative":
-            if any(term in text.lower() for term in ["anxious", "worried", "nervous", "scared", "afraid"]):
-                return "anxious"
-            if any(term in text.lower() for term in ["angry", "mad", "furious", "annoyed", "frustrated"]):
-                return "angry"
             return "sad"
         return None

@@ -1326,6 +1326,10 @@
                 <button id="voice-button" class="voice-button" title="Click to speak">
                     <i class="fas fa-microphone"></i>
                 </button>
+                <label style="display:flex;align-items:center;gap:4px;font-size:0.78em;color:#cbd5e1;white-space:nowrap;cursor:pointer;" title="Automatically detect when you start and finish speaking">
+                    <input type="checkbox" id="handsfree-toggle">
+                    Hands-free
+                </label>
                 <input type="text" id="text-input" class="text-input" placeholder="Type your message or click the microphone to speak..." />
                 <button id="send-button" class="send-button" title="Send message">
                     <i class="fas fa-paper-plane"></i>
@@ -1380,6 +1384,13 @@
                     <button type="button" class="consent-btn keep" id="add-fact-btn">Save</button>
                 </div>
                 <div id="memory-facts-list" class="recap-text">Nothing saved yet. Add preferences or helpful tools anytime.</div>
+            </div>
+
+            <div id="diagnostics-card" class="recap-card">
+                <details>
+                    <summary style="cursor:pointer;font-weight:600;"><i class="fas fa-gauge-high"></i> System &amp; latency</summary>
+                    <div id="diagnostics-body" class="recap-text" style="margin-top:8px;">Loading status...</div>
+                </details>
             </div>
         </div>
     </div>
@@ -1557,6 +1568,7 @@
                     if (Array.isArray(message.facts)) renderMemoryFacts(message.facts);
                     if (message.recap) setRecapText(message.recap);
                     applyCareBanner(message);
+                    refreshDiagnostics(message.latency_ms);
                     break;
                 case 'memory_facts':
                     renderMemoryFacts(message.facts || []);
@@ -1637,10 +1649,14 @@
         }
 
         function stopSpeaking(startListening) {
+            const wasActive = isSpeakingReply || wsTtsActiveGeneration >= 0;
             speechGeneration += 1;
             wsTtsActiveGeneration = -1;
             wsTtsQueue = Promise.resolve();
             isSpeakingReply = false;
+            if (wasActive && ws.readyState === WebSocket.OPEN) {
+                try { ws.send(JSON.stringify({ type: 'barge_in' })); } catch (err) {}
+            }
             stopBargeInMonitor();
             stopTtsAudio();
             if ('speechSynthesis' in window) {
@@ -2144,6 +2160,53 @@
                 const mute = recContext.createGain();
                 mute.gain.value = 0;
 
+                const handsFreeEl = document.getElementById('handsfree-toggle');
+                const handsFree = !!(handsFreeEl && handsFreeEl.checked);
+                const preRoll = [];
+                let speechActive = !handsFree;
+                let speechHits = 0;
+                let silenceSamples = 0;
+                const sampleRate = recContext.sampleRate || 16000;
+                const silenceLimitSamples = Math.round(sampleRate * 1.1);
+
+                const onAudioFrame = (frame) => {
+                    if (!isRecording) return;
+                    if (!handsFree) {
+                        recBuffers.push(frame);
+                        return;
+                    }
+                    let sumSq = 0;
+                    for (let i = 0; i < frame.length; i += 1) sumSq += frame[i] * frame[i];
+                    const rms = Math.sqrt(sumSq / Math.max(1, frame.length));
+                    if (!speechActive) {
+                        preRoll.push(frame);
+                        if (preRoll.length > 6) preRoll.shift();
+                        if (rms > 0.018) {
+                            speechHits += 1;
+                            if (speechHits >= 2) {
+                                if (isSpeakingReply) stopSpeaking(false);
+                                speechActive = true;
+                                silenceSamples = 0;
+                                preRoll.forEach((p) => recBuffers.push(p));
+                                preRoll.length = 0;
+                                updateStatus('<i class="fas fa-microphone"></i> Speech detected — listening...', 'recording');
+                            }
+                        } else {
+                            speechHits = 0;
+                        }
+                    } else {
+                        recBuffers.push(frame);
+                        if (rms <= 0.012) {
+                            silenceSamples += frame.length;
+                            if (silenceSamples >= silenceLimitSamples) {
+                                stopVoiceRecording(true);
+                            }
+                        } else {
+                            silenceSamples = 0;
+                        }
+                    }
+                };
+
                 if (recContext.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
                     const workletSrc = `
                         class TundaCaptureProcessor extends AudioWorkletProcessor {
@@ -2162,12 +2225,12 @@
                     URL.revokeObjectURL(blobUrl);
                     recNode = new AudioWorkletNode(recContext, 'tunda-capture');
                     recNode.port.onmessage = (event) => {
-                        if (event.data) recBuffers.push(new Float32Array(event.data));
+                        if (event.data) onAudioFrame(new Float32Array(event.data));
                     };
                 } else {
                     recNode = recContext.createScriptProcessor(4096, 1, 1);
                     recNode.onaudioprocess = (event) => {
-                        recBuffers.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+                        onAudioFrame(new Float32Array(event.inputBuffer.getChannelData(0)));
                     };
                 }
                 source.connect(recNode);
@@ -2193,7 +2256,7 @@
             }
         }
 
-        async function stopVoiceRecording() {
+        async function stopVoiceRecording(rearmHandsFree = false) {
             if (!isRecording) return;
             isRecording = false;
             voiceButton.classList.remove('recording');
@@ -2227,6 +2290,12 @@
             const clinicEl = document.getElementById('clinic-profile');
             if (clinicEl && clinicEl.value) payload.clinic_profile = clinicEl.value;
             ws.send(JSON.stringify(payload));
+            const handsFreeEl = document.getElementById('handsfree-toggle');
+            if (rearmHandsFree && handsFreeEl && handsFreeEl.checked) {
+                setTimeout(() => {
+                    if (!isRecording && handsFreeEl.checked) startVoiceRecording();
+                }, 250);
+            }
         }
 
         function requestEmotionPatterns() {
@@ -2591,8 +2660,37 @@
             };
         }
 
+        async function refreshDiagnostics(lastTurnMs = null) {
+            const el = document.getElementById('diagnostics-body');
+            if (!el) return;
+            try {
+                const [healthRes, perfRes] = await Promise.all([
+                    fetch('/api/health'),
+                    fetch('/api/performance'),
+                ]);
+                const health = healthRes.ok ? await healthRes.json() : null;
+                const perf = perfRes.ok ? await perfRes.json() : null;
+                const comps = (health && health.components) || {};
+                const stage = (perf && perf.latency && perf.latency.stage_ewma) || {};
+                const badge = (ok) => ok ? 'ready' : 'off';
+                const parts = [
+                    `STT: ${badge(comps.speech_recognition && comps.speech_recognition.available)}`,
+                    `LLM: ${badge(health && health.llm_available)}`,
+                    `TTS: ${badge(comps.text_to_speech && comps.text_to_speech.available)}`,
+                ];
+                const latencies = [];
+                if (typeof lastTurnMs === 'number') latencies.push(`Turn ${Math.round(lastTurnMs)}ms`);
+                if (stage.stt) latencies.push(`STT ${Math.round(stage.stt)}ms`);
+                if (stage.llm) latencies.push(`LLM ${Math.round(stage.llm)}ms`);
+                if (stage.tts_ttfa) latencies.push(`TTS TTFA ${Math.round(stage.tts_ttfa)}ms`);
+                el.innerHTML = `<div>${escapeHtml(parts.join(' · '))}</div>` +
+                    (latencies.length ? `<div style="margin-top:4px;opacity:0.85;">${escapeHtml(latencies.join(' · '))}</div>` : '');
+            } catch (err) {}
+        }
+
         // Request initial emotion patterns
         setTimeout(requestEmotionPatterns, 1000);
+        setTimeout(refreshDiagnostics, 1200);
         setTimeout(playAvocadoSlice, 900);
 
         // Add some initial welcome message

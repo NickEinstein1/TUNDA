@@ -160,6 +160,7 @@ class SafetyResult:
     resources: Dict[str, str] = field(default_factory=dict)
     repeated: bool = False
     support_note: Optional[str] = None
+    escalating_trajectory: bool = False
 
 
 class SafetyGuard:
@@ -224,18 +225,27 @@ class SafetyGuard:
             return result
 
         if raw_tier == "distress" and repeated:
-            note = (
-                f" If this feels too heavy to hold alone, {resources['crisis_label']} "
-                f"is {resources['crisis_line']}."
-            )
+            escalating = prior_same >= 2
+            if escalating:
+                note = (
+                    f" I notice this has felt heavy across several messages. "
+                    f"Please consider reaching out to someone you trust, a clinician, or "
+                    f"{resources['crisis_label']} at {resources['crisis_line']}."
+                )
+            else:
+                note = (
+                    f" If this feels too heavy to hold alone, {resources['crisis_label']} "
+                    f"is {resources['crisis_line']}."
+                )
             result = SafetyResult(
                 is_crisis=False,
-                confidence=min(1.0, confidence + 0.15),
+                confidence=min(1.0, confidence + (0.25 if escalating else 0.15)),
                 reason=reason,
                 tier="distress",
                 resources=resources,
                 repeated=True,
                 support_note=note,
+                escalating_trajectory=escalating,
             )
             self._audit(session_key, result, region=effective_region)
             return result
@@ -261,6 +271,11 @@ class SafetyGuard:
         )
         self._audit(session_key, result, text=text, region=effective_region)
         return result
+
+    def get_session_trajectory(self, session_id: Optional[str] = None) -> Dict[str, int]:
+        """Return per-session safety hit counts across tiers."""
+        with self._lock:
+            return dict(self._session_hits[session_id or "default"])
 
     def _classify(self, text: str) -> Tuple[str, Optional[str], float]:
         if self._is_educational_or_reporting(text):
