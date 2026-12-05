@@ -20,13 +20,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: "pip"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pyyaml "numpy>=1.21.0,<2.4.0" cryptography requests fastapi uvicorn jinja2 httpx
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install pytest pyyaml "numpy>=1.21.0,<2.4.0" cryptography requests fastapi uvicorn jinja2 httpx python-multipart librosa soundfile scipy scikit-learn joblib transformers
 
       - name: Run unit tests and golden evaluation
         run: |
-          python -m pytest tests/test_e2e_correlated.py tests/test_fixes_regression.py tests/test_security_and_affect.py tests/test_calibration_memory.py tests/test_clinic_profiles.py tests/test_continuity.py tests/test_eval_golden.py tests/test_golden_conversations.py tests/test_grounding.py tests/test_guardrails.py tests/test_memory_consent.py tests/test_mode_router.py tests/test_performance.py tests/test_safety.py tests/test_voice_barge_in.py tests/test_voice_quality.py -q
+          python -m pytest tests/test_e2e_correlated.py tests/test_fixes_regression.py tests/test_security_and_affect.py tests/test_model_selection.py tests/test_calibration_memory.py tests/test_clinic_profiles.py tests/test_continuity.py tests/test_eval_golden.py tests/test_golden_conversations.py tests/test_grounding.py tests/test_guardrails.py tests/test_memory_consent.py tests/test_mode_router.py tests/test_performance.py tests/test_safety.py tests/test_voice_barge_in.py tests/test_voice_quality.py -q
           python -m src.eval.harness
