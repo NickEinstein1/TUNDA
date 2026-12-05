@@ -198,16 +198,23 @@ def release_client_memory(client_id: str) -> None:
         client_memories.pop(client_id, None)
 
 
+def _render_template(request: Request, name: str):
+    try:
+        return templates.TemplateResponse(request=request, name=name)
+    except TypeError:
+        return templates.TemplateResponse(name, {"request": request})
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     """Landing page."""
-    return templates.TemplateResponse("landing.html", {"request": request})
+    return _render_template(request, "landing.html")
 
 
 @app.get("/app", response_class=HTMLResponse)
 async def app_home(request: Request):
     """Main chat application."""
-    return templates.TemplateResponse("index.html", {"request": request})
+    return _render_template(request, "index.html")
 
 
 @app.get("/api/status")
@@ -478,7 +485,7 @@ async def handle_text_input(client_id: str, message: dict):
                 "message": "You're sending messages very quickly. Take a slow breath and try again in a moment.",
             })
             return
-        trace_id = new_trace_id()
+        trace_id = message.get("trace_id") or new_trace_id()
         log_event(logger, "web_text_received", trace_id, client_id=client_id, text=user_text)
 
         client_mem = get_client_memory(client_id)
@@ -489,7 +496,8 @@ async def handle_text_input(client_id: str, message: dict):
         # Send processing status
         await manager.send_message(client_id, {
             "type": "processing",
-            "stage": "emotion_detection"
+            "stage": "emotion_detection",
+            "trace_id": trace_id,
         })
 
         emo_started = time.perf_counter()
@@ -536,7 +544,8 @@ async def handle_text_input(client_id: str, message: dict):
         # Generate empathic response
         await manager.send_message(client_id, {
             "type": "processing",
-            "stage": "response_generation"
+            "stage": "response_generation",
+            "trace_id": trace_id,
         })
 
         # Get user name after potential extraction
@@ -666,6 +675,7 @@ async def handle_text_input(client_id: str, message: dict):
         # Send response
         await manager.send_message(client_id, {
             "type": "response",
+            "trace_id": trace_id,
             "streamed": wants_stream,
             "tts_streamed": tts_idx > 0,
             "user_text": user_text,
@@ -707,17 +717,20 @@ async def handle_text_input(client_id: str, message: dict):
 
 async def handle_audio_input(client_id: str, message: dict):
     """Handle audio input from user."""
+    trace_id = message.get("trace_id") or new_trace_id()
     try:
         user_text = (message.get("transcript") or "").strip()
         b64 = message.get("audio_b64") or message.get("audio") or ""
         ok, err = validate_audio_b64_payload(b64)
         if not ok:
-            await manager.send_message(client_id, {"type": "error", "message": err})
+            await manager.send_message(client_id, {"type": "error", "trace_id": trace_id, "message": err})
             return
 
+        log_event(logger, "web_audio_received", trace_id, client_id=client_id, bytes_b64=len(b64))
         await manager.send_message(client_id, {
             "type": "processing",
-            "stage": "audio_processing"
+            "stage": "audio_processing",
+            "trace_id": trace_id,
         })
 
         audio = None
@@ -731,6 +744,7 @@ async def handle_audio_input(client_id: str, message: dict):
                 result = await asyncio.to_thread(speech_recognizer.transcribe, audio)
                 user_text = (result.text or "").strip()
                 asr_confidence = float(getattr(result, "confidence", 1.0) or 1.0)
+                log_event(logger, "web_audio_stt", trace_id, confidence=asr_confidence, chars=len(user_text))
             if (
                 len(audio) > 0
                 and emotion_detector is not None
@@ -740,12 +754,14 @@ async def handle_audio_input(client_id: str, message: dict):
                     audio_prediction = await asyncio.to_thread(
                         emotion_detector.predict_emotion, audio
                     )
+                    log_event(logger, "web_audio_emotion", trace_id, emotion=audio_prediction.emotion)
                 except Exception as exc:
                     logger.warning(f"Web audio emotion detection failed: {exc}")
 
         if not user_text:
             await manager.send_message(client_id, {
                 "type": "error",
+                "trace_id": trace_id,
                 "message": "I couldn't catch that. Try speaking a little closer, or type instead.",
             })
             return
@@ -755,6 +771,7 @@ async def handle_audio_input(client_id: str, message: dict):
             for k in ("response_mode", "region", "clinic_profile")
             if message.get(k)
         }
+        extra["trace_id"] = trace_id
         extra["text"] = user_text
         extra["asr_confidence"] = asr_confidence
         extra["stream"] = bool(message.get("stream", False))

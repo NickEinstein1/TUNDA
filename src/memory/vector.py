@@ -67,7 +67,10 @@ class VectorMemory:
             return
 
         try:
-            self.client = chromadb.PersistentClient(path=persistence_path)
+            self.client = chromadb.PersistentClient(
+                path=persistence_path,
+                settings=Settings(anonymized_telemetry=False),
+            )
             self.embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
                 model_name="all-MiniLM-L6-v2"
             )
@@ -243,6 +246,8 @@ class VectorMemory:
         score = 0.1
         if metadata.get("emotion") in {"sad", "angry", "anxious"}:
             score += 0.3
+        elif metadata.get("emotion") in {"happy", "calm"}:
+            score += 0.15
         if "name" in text.lower():
             score += 0.2
         score += min(0.4, len(text) / 400.0)
