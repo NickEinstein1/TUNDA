@@ -25,8 +25,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --index-url https://download.pytorch.org/whl/cpu torch
-          pip install pytest pyyaml "numpy>=1.21.0,<2.4.0" cryptography requests fastapi uvicorn jinja2 httpx python-multipart librosa soundfile scipy scikit-learn joblib transformers
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            pytest pyyaml "numpy>=1.21.0,<2.4.0" cryptography requests fastapi uvicorn jinja2 httpx python-multipart \
+            torch librosa soundfile scipy scikit-learn joblib transformers
 
       - name: Run unit tests and golden evaluation
         run: |

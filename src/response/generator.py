@@ -22,7 +22,7 @@ from ..clinic.profiles import (
     ClinicProfile,
     get_clinic_profile,
 )
-from ..emotion.detector import EmotionPrediction
+from ..emotion.types import EmotionPrediction
 
 logger = logging.getLogger(__name__)
 
