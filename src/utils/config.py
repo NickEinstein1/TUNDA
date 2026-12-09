@@ -142,6 +142,7 @@ class ResponseGenerationConfig:
 class TextToSpeechConfig:
     provider: str = "piper"
     voice_model: str = "en_US-lessac-medium"
+    kokoro_voice: str = "af_heart"
     speaking_rate: float = 1.0
     pitch_adjustment: float = 0.0
     volume: float = 0.8

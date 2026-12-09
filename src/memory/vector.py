@@ -52,10 +52,29 @@ class VectorMemory:
         self.importance_threshold = config.memory.importance_threshold
         self.encrypt_enabled = bool(getattr(config.memory, "encrypt", True)) if encrypt is None else bool(encrypt)
         self._fernet = None
+        self._locked = False
         if self.encrypt_enabled and crypto_available() and Fernet is not None:
             key_file = getattr(config.memory, "key_file", "data/.memory_key")
             key = memory_key or load_or_create_key(key_file)
             self._fernet = Fernet(key)
+
+    def set_key(self, key: bytes) -> None:
+        if Fernet is not None:
+            self._fernet = Fernet(key)
+        self._locked = False
+
+    def lock(self) -> None:
+        with self.pending_lock:
+            self.pending = []
+        self._fernet = None
+        if self.encrypt_enabled:
+            self._locked = True
+
+    def is_locked(self) -> bool:
+        return bool(
+            getattr(self, "_locked", False)
+            or (getattr(self, "encrypt_enabled", False) and getattr(self, "_fernet", None) is None)
+        )
 
         if not self.enabled:
             logger.info("Vector memory disabled in config")
@@ -97,7 +116,7 @@ class VectorMemory:
 
     def add_memory(self, text: str, metadata: Dict[str, Any] = None):
         """Add a memory to the vector database."""
-        if not self.enabled or not self.collection:
+        if not self.enabled or not self.collection or self.is_locked():
             return
             
         try:
@@ -183,7 +202,7 @@ class VectorMemory:
         where: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """Retrieve relevant memories for a query, optionally scoped by metadata filter."""
-        if not self.enabled or not self.collection or not query:
+        if not self.enabled or not self.collection or not query or self.is_locked():
             return []
 
         try:
@@ -215,7 +234,9 @@ class VectorMemory:
                     if where and any(meta.get(k) != v for k, v in where.items()):
                         continue
                     enc = meta.pop("enc_text", None)
-                    if enc and fernet is not None:
+                    if enc:
+                        if fernet is None:
+                            continue
                         try:
                             doc = fernet.decrypt(enc.encode("ascii")).decode("utf-8")
                         except InvalidToken:

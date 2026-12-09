@@ -10,8 +10,8 @@ from pathlib import Path
 import threading
 
 from ..utils.config import config
-from .crypto import EncryptedJsonStore, crypto_available
-from .continuity import build_shareable_recap, clinician_trends, extract_themes
+from .crypto import EncryptedJsonStore, crypto_available, derive_key_from_passphrase, is_encrypted_envelope
+from .continuity import build_shareable_recap, clinician_export_bundle, clinician_trends, extract_themes
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,8 @@ class _SharedMemoryState:
     lock: threading.RLock
     store: EncryptedJsonStore
     conversations: List[ConversationSession]
+    vault_locked: bool = False
+    passphrase_mode: bool = False
 
 
 class ConversationMemory:
@@ -209,13 +211,13 @@ class ConversationMemory:
                 extracted_name = self._extract_user_name(user_text)
                 if extracted_name:
                     self.current_session.user_name = extracted_name
-                    logger.info(f"Learned user name: {extracted_name}")
+                    logger.info("Learned user preferred name")
 
             # Also try to extract name even if we have one (in case of correction)
             else:
                 extracted_name = self._extract_user_name(user_text)
                 if extracted_name and extracted_name != self.current_session.user_name:
-                    logger.info(f"User name updated from {self.current_session.user_name} to {extracted_name}")
+                    logger.info("Updated user preferred name")
                     self.current_session.user_name = extracted_name
 
             # Extract user preferences
@@ -547,7 +549,118 @@ class ConversationMemory:
             "encrypted": self.encrypt_enabled and crypto_available(),
             "stored": persist is True,
             "clinician_share": bool(self.current_session.clinician_share) if self.current_session else False,
+            "vault_locked": bool(self._state.vault_locked or self._store.is_locked()),
+            "passphrase_protected": bool(self._state.passphrase_mode),
         }
+
+    def vault_status(self) -> Dict[str, Any]:
+        """Return lock/encryption status for the local encrypted vault."""
+        with self.lock:
+            return {
+                "encrypted": bool(self.encrypt_enabled and crypto_available()),
+                "locked": bool(self._state.vault_locked or self._store.is_locked()),
+                "passphrase_protected": bool(self._state.passphrase_mode),
+                "has_encrypted_file": is_encrypted_envelope(self.conversation_file),
+                "crypto_available": crypto_available(),
+            }
+
+    def unlock_with_passphrase(self, passphrase: str) -> Dict[str, Any]:
+        """Derive a session-memory Fernet key from user passphrase without writing it to disk."""
+        secret = (passphrase or "").strip()
+        if not secret:
+            return {"unlocked": False, "error": "empty_passphrase", **self.vault_status()}
+        if not crypto_available():
+            return {"unlocked": False, "error": "crypto_unavailable", **self.vault_status()}
+
+        key = derive_key_from_passphrase(secret)
+        with self.lock:
+            already_locked = bool(self._state.vault_locked or self._store.is_locked())
+            if already_locked and self.conversation_file.exists() and is_encrypted_envelope(self.conversation_file):
+                probe_store = EncryptedJsonStore(
+                    self.conversation_file,
+                    encrypt=True,
+                    key=key,
+                    key_file=getattr(self.config, "key_file", "data/.memory_key"),
+                )
+                try:
+                    probe_store.read()
+                except Exception:
+                    return {"unlocked": False, "error": "invalid_passphrase", **self.vault_status()}
+
+            self._store.set_key(key)
+            self._state.vault_locked = False
+            self._state.passphrase_mode = True
+            if already_locked and self.conversation_file.exists():
+                self._state.conversations = self._load_conversations()
+            if self.current_session and self._should_persist_unlocked():
+                self._upsert_session_unlocked(self.current_session)
+                self._save_conversations()
+            elif self.conversations:
+                self._save_conversations()
+            return {"unlocked": True, **self.vault_status()}
+
+    def lock_vault(self) -> Dict[str, Any]:
+        """Clear decrypted sessions and key cipher from RAM while leaving disk encrypted."""
+        with self.lock:
+            self._state.conversations.clear()
+            self.current_session = None
+            if self.encrypt_enabled:
+                self._store.lock()
+            self._state.vault_locked = True
+            self._state.passphrase_mode = True
+            return {"locked": True, **self.vault_status()}
+
+    def record_grounding_feedback(self, tool_id: str, helpful: bool, title: str = "") -> Dict[str, Any]:
+        """Persist closed-loop effectiveness feedback for a grounding tool."""
+        tid = str(tool_id or "").strip()
+        if not tid:
+            return {"saved": False, "facts": self.list_remembered_facts()}
+        if not self.current_session:
+            self.start_new_session()
+        with self.lock:
+            prefs = self.current_session.user_preferences
+            fb = prefs.setdefault("grounding_feedback", {})
+            entry = fb.setdefault(tid, {"title": title or tid, "helpful": 0, "not_helpful": 0})
+            if title:
+                entry["title"] = title
+            if helpful:
+                entry["helpful"] = int(entry.get("helpful", 0) or 0) + 1
+                prefs["preferred_grounding_tool"] = tid
+                avoid = [x for x in (prefs.get("avoid_grounding_tools") or []) if x != tid]
+                prefs["avoid_grounding_tools"] = avoid
+                label = title or tid
+                fact_text = f"Helpful grounding tool: {label}"
+                existing = {
+                    (f.get("text") or "").strip().lower()
+                    for f in self.current_session.remembered_facts
+                }
+                if fact_text.lower() not in existing:
+                    self.current_session.remembered_facts.append(
+                        {
+                            "id": f"fact_{len(self.current_session.remembered_facts) + 1}_{int(datetime.now().timestamp() * 1000)}",
+                            "category": "tool",
+                            "text": fact_text[:240],
+                        }
+                    )
+            else:
+                entry["not_helpful"] = int(entry.get("not_helpful", 0) or 0) + 1
+                avoid = list(prefs.get("avoid_grounding_tools") or [])
+                if tid not in avoid:
+                    avoid.append(tid)
+                prefs["avoid_grounding_tools"] = avoid
+                if prefs.get("preferred_grounding_tool") == tid:
+                    prefs.pop("preferred_grounding_tool", None)
+
+            if self._should_persist_unlocked():
+                self._upsert_session_unlocked(self.current_session)
+                self._save_conversations()
+            return {
+                "saved": True,
+                "tool_id": tid,
+                "helpful": bool(helpful),
+                "facts": [dict(f) for f in self.current_session.remembered_facts],
+                "preferred_grounding_tool": prefs.get("preferred_grounding_tool"),
+            }
 
     def record_safety_flag(self, tier: str) -> None:
         if not self.current_session or not tier or tier == "none":
@@ -623,6 +736,27 @@ class ConversationMemory:
             payload["enabled"] = True
             return payload
 
+    def clinician_export(self) -> Dict[str, Any]:
+        """Return a zero-transcript structured pre-visit clinician summary bundle."""
+        with self.lock:
+            opted = any(s.clinician_share and s.persist_consent is True for s in self.conversations)
+            if self.current_session and self.current_session.clinician_share:
+                opted = True
+            if not opted:
+                return {
+                    "enabled": False,
+                    "includes_transcripts": False,
+                    "session_count": 0,
+                    "days": [],
+                    "themes": [],
+                    "helpful_tools": [],
+                    "approved_facts": [],
+                    "recap": "",
+                }
+            bundle = clinician_export_bundle(self.conversations, current_session=self.current_session)
+            bundle["enabled"] = True
+            return bundle
+
     def _should_persist_unlocked(self) -> bool:
         if not self.config.save_conversations:
             return False
@@ -652,7 +786,8 @@ class ConversationMemory:
 
     def _load_conversations(self) -> List[ConversationSession]:
         """Load conversations from file."""
-        if not self.conversation_file.exists():
+        if not self.conversation_file.exists() or self._store.is_locked():
+            return []
             return []
         
         try:
@@ -693,7 +828,7 @@ class ConversationMemory:
     
     def _save_conversations(self):
         """Save consented conversations to encrypted file."""
-        if not self.config.save_conversations:
+        if not self.config.save_conversations or self._store.is_locked():
             return
         
         try:
@@ -770,7 +905,7 @@ class ConversationMemory:
                     'sorry', 'thanks', 'hello', 'hi', 'hey', 'yes', 'no', 'sure'
                 ]
                 if name.lower() not in excluded_words and len(name) > 1:
-                    logger.info(f"Extracted name: {name} from text: {text}")
+                    logger.debug("Extracted user name token from utterance")
                     return name
 
         return None

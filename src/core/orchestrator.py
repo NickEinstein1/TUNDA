@@ -8,7 +8,10 @@ import queue
 import time
 import logging
 import numpy as np
-import pyaudio
+try:
+    import pyaudio
+except ImportError:  # pragma: no cover - optional on headless servers
+    pyaudio = None
 import collections
 from typing import Optional, List, Callable
 
@@ -18,6 +21,7 @@ from ..emotion.fusion import EmotionFusion
 from ..speech.recognition import SpeechRecognitionPipeline
 from ..response.generator import EmpathicResponseGenerator, ResponseContext
 from ..speech.synthesis import TextToSpeechPipeline
+from ..speech.vad import TurnTakingVAD
 from ..memory.vector import VectorMemory
 from ..memory.conversation import ConversationMemory
 from ..utils.config import config
@@ -44,7 +48,7 @@ class StreamOrchestrator:
         self.conversation_memory = ConversationMemory() if self.config.memory.enabled else None
         
         # Audio Input
-        self.pyaudio_instance = pyaudio.PyAudio()
+        self.pyaudio_instance = pyaudio.PyAudio() if pyaudio is not None else None
         self.input_stream = None
         
         # VAD & Buffering
@@ -56,6 +60,14 @@ class StreamOrchestrator:
         self.silence_threshold_chunks = int(self.config.audio.silence_duration * self.sample_rate / self.chunk_size)
         self.min_speech_seconds = self.config.get("audio.min_speech_seconds", 0.3)
         self.max_segment_seconds = self.config.get("audio.max_segment_seconds", 20.0)
+        self.turn_vad = TurnTakingVAD(
+            sample_rate=self.sample_rate,
+            base_noise_rms=float(self.silence_threshold),
+            min_speech_seconds=float(self.min_speech_seconds),
+            max_speech_seconds=float(self.max_segment_seconds),
+            default_silence_s=float(self.config.audio.silence_duration),
+            barge_in_multiplier=float(getattr(self.config.text_to_speech, "barge_in_energy_multiplier", 2.4)),
+        )
         
         # Queues for pipeline
         queue_maxsize = self.config.get("audio.queue_maxsize", 10)
@@ -124,50 +136,32 @@ class StreamOrchestrator:
         for thread in [self.process_thread, self.speak_thread]:
             if thread and thread.is_alive():
                 thread.join(timeout=2.0)
-        self.pyaudio_instance.terminate()
+        if self.pyaudio_instance:
+            self.pyaudio_instance.terminate()
         logger.info("Orchestrator stopped.")
 
     def _audio_callback(self, in_data, frame_count, time_info, status):
-        """Callback for PyAudio input."""
+        """Callback for PyAudio input using Silero + semantic turn-taking VAD."""
         if not self.running:
             return (None, pyaudio.paComplete)
-            
+
         audio_chunk = np.frombuffer(in_data, dtype=np.float32)
-        
-        # Simple VAD (Energy based)
         rms = self.audio_processor.calculate_rms(audio_chunk)
-        self._maybe_barge_in(rms)
-        if rms > self.silence_threshold: # Threshold
-            self.is_speaking = True
-            self.silence_counter = 0
-            self.speech_buffer.append(audio_chunk)
-        else:
-            if self.is_speaking:
-                self.silence_counter += 1
-                self.speech_buffer.append(audio_chunk) # Keep trailing silence
-                
-                if self.silence_counter > self.silence_threshold_chunks:
-                    # Speech ended, push to processing
-                    full_audio = np.concatenate(self.speech_buffer)
-                    if len(full_audio) / self.sample_rate >= self.min_speech_seconds:
-                        try:
-                            self.transcription_queue.put(full_audio, timeout=0.2)
-                        except queue.Full:
-                            logger.warning("Transcription queue full. Dropping segment.")
-                    self.speech_buffer = []
-                    self.is_speaking = False
-                    self.silence_counter = 0
-        if self.is_speaking:
-            if len(self.speech_buffer) * self.chunk_size / self.sample_rate > self.max_segment_seconds:
-                full_audio = np.concatenate(self.speech_buffer)
-                try:
-                    self.transcription_queue.put(full_audio, timeout=0.2)
-                except queue.Full:
-                    logger.warning("Transcription queue full. Dropping long segment.")
-                self.speech_buffer = []
-                self.is_speaking = False
-                self.silence_counter = 0
-        
+
+        decision = self.turn_vad.process_chunk(
+            audio_chunk,
+            is_assistant_speaking=self.tts_playing,
+        )
+        self.is_speaking = self.turn_vad.is_speaking
+        if decision.barge_in:
+            self._maybe_barge_in(rms)
+
+        if decision.utterance_ended and decision.audio is not None:
+            try:
+                self.transcription_queue.put(decision.audio, timeout=0.2)
+            except queue.Full:
+                logger.warning("Transcription queue full. Dropping segment.")
+
         return (in_data, pyaudio.paContinue)
 
     def _maybe_barge_in(self, rms: float) -> None:

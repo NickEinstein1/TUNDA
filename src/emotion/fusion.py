@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .text_classifier import TextEmotionClassifier
-from .types import EmotionPrediction
+from .types import EmotionPrediction, compute_valence_arousal_dominance
 
 
 @dataclass
@@ -54,15 +54,26 @@ class EmotionFusion:
             fused_confidence += sentiment.score * text_weight
 
         fused_confidence = min(1.0, max(0.0, fused_confidence))
-        probabilities = dict(audio_pred.probabilities)
+        probabilities = {k: round(float(v) * audio_weight, 4) for k, v in (audio_pred.probabilities or {}).items()}
         if text_emotion:
-            probabilities[text_emotion] = max(probabilities.get(text_emotion, 0.0), fused_confidence)
+            probabilities[text_emotion] = round(
+                max(probabilities.get(text_emotion, 0.0), float(sentiment.score) * text_weight, fused_confidence * 0.8),
+                4,
+            )
+
+        valence, arousal, dominance = compute_valence_arousal_dominance(probabilities, fused_emotion)
+        if getattr(audio_pred, "cues", None) and audio_pred.arousal is not None:
+            arousal = round(max(0.0, min(1.0, 0.7 * arousal + 0.3 * float(audio_pred.arousal))), 4)
 
         return EmotionPrediction(
             emotion=fused_emotion,
             confidence=fused_confidence,
             probabilities=probabilities,
-            features_used=audio_pred.features_used
+            features_used=audio_pred.features_used,
+            valence=valence,
+            arousal=arousal,
+            dominance=dominance,
+            cues=getattr(audio_pred, "cues", None),
         )
 
     def _map_sentiment_to_emotion(self, sentiment: TextSentiment, text: str) -> Optional[str]:

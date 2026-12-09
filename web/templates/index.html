@@ -1,12 +1,17 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tunda - Your Empathic Voice Companion</title>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
 
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -25,15 +30,30 @@
             font-size: 0.86em;
             line-height: 1.45;
         }
+
         .honesty-strip .honesty-inner {
             max-width: 1200px;
             margin: 0 auto;
             padding: 10px 20px 12px;
         }
-        .honesty-strip strong { color: #ffe4c4; }
-        .honesty-strip details { margin-top: 6px; }
-        .honesty-strip summary { cursor: pointer; color: #9bffe5; }
-        .honesty-strip ul { margin: 8px 0 0 18px; }
+
+        .honesty-strip strong {
+            color: #ffe4c4;
+        }
+
+        .honesty-strip details {
+            margin-top: 6px;
+        }
+
+        .honesty-strip summary {
+            cursor: pointer;
+            color: #9bffe5;
+        }
+
+        .honesty-strip ul {
+            margin: 8px 0 0 18px;
+        }
+
         .honesty-strip .wipe-btn {
             margin-top: 8px;
             border: 1px solid rgba(255, 160, 170, 0.45);
@@ -60,7 +80,7 @@
             background: rgba(255, 255, 255, 0.95);
             border-radius: 20px;
             padding: 30px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
             backdrop-filter: blur(10px);
             display: flex;
             flex-direction: column;
@@ -70,7 +90,7 @@
             background: rgba(255, 255, 255, 0.9);
             border-radius: 20px;
             padding: 20px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
             backdrop-filter: blur(10px);
         }
 
@@ -218,10 +238,13 @@
         }
 
         @keyframes voiceWave {
-            0%, 100% {
+
+            0%,
+            100% {
                 transform: scaleY(0.5);
                 opacity: 0.7;
             }
+
             50% {
                 transform: scaleY(1.2);
                 opacity: 1;
@@ -229,10 +252,13 @@
         }
 
         @keyframes voiceWaveActive {
-            0%, 100% {
+
+            0%,
+            100% {
                 transform: scaleY(0.3);
                 opacity: 0.8;
             }
+
             50% {
                 transform: scaleY(1.8);
                 opacity: 1;
@@ -240,14 +266,18 @@
         }
 
         @keyframes voiceWaveSpeaking {
-            0%, 100% {
+
+            0%,
+            100% {
                 transform: scaleY(0.4);
                 opacity: 0.9;
             }
+
             25% {
                 transform: scaleY(1.6);
                 opacity: 1;
             }
+
             75% {
                 transform: scaleY(1.2);
                 opacity: 0.95;
@@ -259,14 +289,17 @@
                 transform: scaleY(0.2);
                 opacity: 0.6;
             }
+
             33% {
                 transform: scaleY(1.4);
                 opacity: 0.8;
             }
+
             66% {
                 transform: scaleY(0.8);
                 opacity: 1;
             }
+
             100% {
                 transform: scaleY(0.2);
                 opacity: 0.6;
@@ -343,10 +376,12 @@
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
                 transform: scale(1);
             }
+
             50% {
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.6), 0 0 0 15px rgba(102, 126, 234, 0.1), 0 0 0 30px rgba(102, 126, 234, 0.05);
                 transform: scale(1.02);
             }
+
             100% {
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
                 transform: scale(1);
@@ -358,6 +393,7 @@
                 transform: scale(0.8);
                 opacity: 1;
             }
+
             100% {
                 transform: scale(1.2);
                 opacity: 0;
@@ -369,10 +405,12 @@
                 transform: scale(0) rotate(0deg);
                 opacity: 1;
             }
+
             50% {
                 transform: scale(1) rotate(180deg);
                 opacity: 0.8;
             }
+
             100% {
                 transform: scale(0) rotate(360deg);
                 opacity: 0;
@@ -384,18 +422,22 @@
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.4);
                 background: linear-gradient(45deg, #667eea, #764ba2);
             }
+
             25% {
                 box-shadow: 0 10px 30px rgba(118, 75, 162, 0.5);
                 background: linear-gradient(45deg, #764ba2, #667eea);
             }
+
             50% {
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.6);
                 background: linear-gradient(45deg, #667eea, #764ba2);
             }
+
             75% {
                 box-shadow: 0 10px 30px rgba(118, 75, 162, 0.5);
                 background: linear-gradient(45deg, #764ba2, #667eea);
             }
+
             100% {
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.4);
                 background: linear-gradient(45deg, #667eea, #764ba2);
@@ -407,10 +449,12 @@
                 transform: rotate(0deg);
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
             }
+
             50% {
                 transform: rotate(180deg);
                 box-shadow: 0 10px 30px rgba(155, 89, 182, 0.5);
             }
+
             100% {
                 transform: rotate(360deg);
                 box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
@@ -438,8 +482,15 @@
         }
 
         @keyframes slideIn {
-            from { opacity: 0; transform: translateY(20px); }
-            to { opacity: 1; transform: translateY(0); }
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
         }
 
         .user-message {
@@ -487,7 +538,7 @@
             background: white;
             padding: 15px;
             border-radius: 25px;
-            box-shadow: 0 5px 20px rgba(0,0,0,0.1);
+            box-shadow: 0 5px 20px rgba(0, 0, 0, 0.1);
         }
 
         .text-input {
@@ -504,7 +555,8 @@
             background: #e2e8f0;
         }
 
-        .voice-button, .send-button {
+        .voice-button,
+        .send-button {
             width: 50px;
             height: 50px;
             border: none;
@@ -531,9 +583,17 @@
         }
 
         @keyframes recordPulse {
-            0% { background: linear-gradient(45deg, #ff6b6b, #ee5a24); }
-            50% { background: linear-gradient(45deg, #ff4757, #c44569); }
-            100% { background: linear-gradient(45deg, #ff6b6b, #ee5a24); }
+            0% {
+                background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+            }
+
+            50% {
+                background: linear-gradient(45deg, #ff4757, #c44569);
+            }
+
+            100% {
+                background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+            }
         }
 
         .send-button {
@@ -584,20 +644,36 @@
         }
 
         @keyframes processingPulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.7; }
+
+            0%,
+            100% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.7;
+            }
         }
 
         @keyframes recordingPulse {
-            0%, 100% { opacity: 1; transform: scale(1); }
-            50% { opacity: 0.8; transform: scale(1.02); }
+
+            0%,
+            100% {
+                opacity: 1;
+                transform: scale(1);
+            }
+
+            50% {
+                opacity: 0.8;
+                transform: scale(1.02);
+            }
         }
 
         .emotion-patterns {
             background: white;
             padding: 20px;
             border-radius: 15px;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
         }
 
         .emotion-patterns h3 {
@@ -633,7 +709,7 @@
             padding: 15px;
             border-radius: 10px;
             margin: 10px 0;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
             border-left: 4px solid #667eea;
         }
 
@@ -664,14 +740,32 @@
             animation: waveform 1.5s ease-in-out infinite;
         }
 
-        .waveform-bar:nth-child(2) { animation-delay: 0.1s; }
-        .waveform-bar:nth-child(3) { animation-delay: 0.2s; }
-        .waveform-bar:nth-child(4) { animation-delay: 0.3s; }
-        .waveform-bar:nth-child(5) { animation-delay: 0.4s; }
+        .waveform-bar:nth-child(2) {
+            animation-delay: 0.1s;
+        }
+
+        .waveform-bar:nth-child(3) {
+            animation-delay: 0.2s;
+        }
+
+        .waveform-bar:nth-child(4) {
+            animation-delay: 0.3s;
+        }
+
+        .waveform-bar:nth-child(5) {
+            animation-delay: 0.4s;
+        }
 
         @keyframes waveform {
-            0%, 100% { height: 5px; }
-            50% { height: 25px; }
+
+            0%,
+            100% {
+                height: 5px;
+            }
+
+            50% {
+                height: 25px;
+            }
         }
 
         .prefs-bar {
@@ -722,7 +816,10 @@
             color: #c5d8ec;
         }
 
-        .consent-bar .consent-copy { flex: 1 1 220px; }
+        .consent-bar .consent-copy {
+            flex: 1 1 220px;
+        }
+
         .consent-btn {
             border: 1px solid rgba(131, 244, 208, 0.3);
             background: rgba(10, 25, 43, 0.95);
@@ -732,9 +829,20 @@
             cursor: pointer;
             font-size: 0.86em;
         }
-        .consent-btn.keep { border-color: rgba(134, 255, 213, 0.45); }
-        .consent-btn.forget { border-color: rgba(255, 160, 170, 0.4); color: #ffd0d6; }
-        .consent-status { color: #86ffd5; font-size: 0.82em; }
+
+        .consent-btn.keep {
+            border-color: rgba(134, 255, 213, 0.45);
+        }
+
+        .consent-btn.forget {
+            border-color: rgba(255, 160, 170, 0.4);
+            color: #ffd0d6;
+        }
+
+        .consent-status {
+            color: #86ffd5;
+            font-size: 0.82em;
+        }
 
         .care-banner {
             margin: 0 0 12px;
@@ -746,7 +854,9 @@
             font-size: 0.88em;
         }
 
-        .resume-card, .recap-card, .clinician-card {
+        .resume-card,
+        .recap-card,
+        .clinician-card {
             margin-top: 14px;
             padding: 14px;
             border-radius: 14px;
@@ -755,16 +865,21 @@
             color: #d5e6f5;
             font-size: 0.88em;
         }
-        .resume-card h3, .recap-card h3, .clinician-card h3 {
+
+        .resume-card h3,
+        .recap-card h3,
+        .clinician-card h3 {
             margin: 0 0 8px;
             color: #9bffe5;
             font-size: 0.95em;
         }
+
         .recap-text {
             white-space: pre-wrap;
             line-height: 1.45;
             margin: 0 0 10px;
         }
+
         .trend-row {
             display: flex;
             justify-content: space-between;
@@ -1041,10 +1156,25 @@
             transform: translate(0, 0) scale(0.5);
         }
 
-        .slice-particles span:nth-child(1) { top: 44%; left: 49%; }
-        .slice-particles span:nth-child(2) { top: 42%; left: 53%; }
-        .slice-particles span:nth-child(3) { top: 49%; left: 47%; }
-        .slice-particles span:nth-child(4) { top: 54%; left: 52%; }
+        .slice-particles span:nth-child(1) {
+            top: 44%;
+            left: 49%;
+        }
+
+        .slice-particles span:nth-child(2) {
+            top: 42%;
+            left: 53%;
+        }
+
+        .slice-particles span:nth-child(3) {
+            top: 49%;
+            left: 47%;
+        }
+
+        .slice-particles span:nth-child(4) {
+            top: 54%;
+            left: 52%;
+        }
 
         .avocado-stage.slice-active .avocado-glow-line {
             opacity: 1;
@@ -1065,10 +1195,21 @@
             animation: seedBurst 0.9s ease-out forwards;
         }
 
-        .avocado-stage.slice-active .slice-particles span:nth-child(1) { animation-delay: 0.03s; }
-        .avocado-stage.slice-active .slice-particles span:nth-child(2) { animation-delay: 0.08s; }
-        .avocado-stage.slice-active .slice-particles span:nth-child(3) { animation-delay: 0.12s; }
-        .avocado-stage.slice-active .slice-particles span:nth-child(4) { animation-delay: 0.15s; }
+        .avocado-stage.slice-active .slice-particles span:nth-child(1) {
+            animation-delay: 0.03s;
+        }
+
+        .avocado-stage.slice-active .slice-particles span:nth-child(2) {
+            animation-delay: 0.08s;
+        }
+
+        .avocado-stage.slice-active .slice-particles span:nth-child(3) {
+            animation-delay: 0.12s;
+        }
+
+        .avocado-stage.slice-active .slice-particles span:nth-child(4) {
+            animation-delay: 0.15s;
+        }
 
         .tunda-avatar.listening .holo-aura {
             border-color: rgba(140, 255, 216, 0.4);
@@ -1158,29 +1299,75 @@
         }
 
         @keyframes auraFloat {
-            0%, 100% { transform: translateY(0px); }
-            50% { transform: translateY(-4px); }
+
+            0%,
+            100% {
+                transform: translateY(0px);
+            }
+
+            50% {
+                transform: translateY(-4px);
+            }
         }
 
         @keyframes sliceLine {
-            0% { transform: translateY(-30px); opacity: 0; }
-            20% { opacity: 1; }
-            100% { transform: translateY(40px); opacity: 0; }
+            0% {
+                transform: translateY(-30px);
+                opacity: 0;
+            }
+
+            20% {
+                opacity: 1;
+            }
+
+            100% {
+                transform: translateY(40px);
+                opacity: 0;
+            }
         }
 
         @keyframes seedBurst {
-            0% { opacity: 0.95; transform: translate(0, 0) scale(0.45); }
-            100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.15); }
+            0% {
+                opacity: 0.95;
+                transform: translate(0, 0) scale(0.45);
+            }
+
+            100% {
+                opacity: 0;
+                transform: translate(var(--dx), var(--dy)) scale(1.15);
+            }
         }
 
-        .slice-particles span:nth-child(1) { --dx: -28px; --dy: -22px; }
-        .slice-particles span:nth-child(2) { --dx: 30px; --dy: -12px; }
-        .slice-particles span:nth-child(3) { --dx: -20px; --dy: 26px; }
-        .slice-particles span:nth-child(4) { --dx: 26px; --dy: 18px; }
+        .slice-particles span:nth-child(1) {
+            --dx: -28px;
+            --dy: -22px;
+        }
+
+        .slice-particles span:nth-child(2) {
+            --dx: 30px;
+            --dy: -12px;
+        }
+
+        .slice-particles span:nth-child(3) {
+            --dx: -20px;
+            --dy: 26px;
+        }
+
+        .slice-particles span:nth-child(4) {
+            --dx: 26px;
+            --dy: 18px;
+        }
 
         @keyframes avoTalk {
-            0%, 100% { transform: translateY(0) scale(1); }
-            50% { transform: translateY(-2px) scale(1.02); }
+
+            0%,
+            100% {
+                transform: translateY(0) scale(1);
+            }
+
+            50% {
+                transform: translateY(-2px) scale(1.02);
+            }
         }
 
         @media (max-width: 768px) {
@@ -1227,6 +1414,7 @@
         }
     </style>
 </head>
+
 <body>
     <div class="honesty-strip" role="note">
         <div class="honesty-inner">
@@ -1236,11 +1424,16 @@
             <details>
                 <summary>What is stored, who can see it, and how to wipe</summary>
                 <ul>
-                    <li><strong>Not a therapist.</strong> Tunda is a companion. It does not diagnose, treat, or replace a clinician.</li>
-                    <li><strong>Not emergency care.</strong> Crisis replies can show local numbers. They are not a substitute for calling for help.</li>
-                    <li><strong>What is stored.</strong> Nothing, unless you choose Remember. Then this visit is encrypted on this machine (not a cloud chart).</li>
-                    <li><strong>Who sees trends.</strong> Mood, crisis flags, and engagement only if you opt in to clinician trends. No message transcripts are included.</li>
-                    <li><strong>How to wipe.</strong> Use Wipe saved memory below, or Don’t save for this visit. That deletes stored visits on this device.</li>
+                    <li><strong>Not a therapist.</strong> Tunda is a companion. It does not diagnose, treat, or replace
+                        a clinician.</li>
+                    <li><strong>Not emergency care.</strong> Crisis replies can show local numbers. They are not a
+                        substitute for calling for help.</li>
+                    <li><strong>What is stored.</strong> Nothing, unless you choose Remember. Then this visit is
+                        encrypted on this machine (not a cloud chart).</li>
+                    <li><strong>Who sees trends.</strong> Mood, crisis flags, and engagement only if you opt in to
+                        clinician trends. No message transcripts are included.</li>
+                    <li><strong>How to wipe.</strong> Use Wipe saved memory below, or Don’t save for this visit. That
+                        deletes stored visits on this device.</li>
                 </ul>
                 <button type="button" class="wipe-btn" id="wipe-memory">Wipe saved memory</button>
             </details>
@@ -1283,7 +1476,8 @@
                     </div>
                 </div>
                 <h1>Tunda</h1>
-                <p>Futuristic emotional intelligence interface with a living core animation that reacts as you speak and connect.</p>
+                <p>Futuristic emotional intelligence interface with a living core animation that reacts as you speak and
+                    connect.</p>
             </div>
 
             <div id="chat-container" class="chat-container"></div>
@@ -1295,7 +1489,8 @@
             </div>
 
             <div class="consent-bar" id="consent-bar">
-                <span class="consent-copy">This visit is not saved unless you ask. Stored sessions are encrypted on this machine.</span>
+                <span class="consent-copy">This visit is not saved unless you ask. Stored sessions are encrypted on this
+                    machine.</span>
                 <button type="button" class="consent-btn keep" id="remember-session">Remember this session</button>
                 <button type="button" class="consent-btn forget" id="forget-session">Don't save</button>
                 <button type="button" class="consent-btn keep" id="guide-now">Guide me now</button>
@@ -1310,7 +1505,8 @@
                     <option value="coach">Gentle tips</option>
                 </select>
                 <label for="clinic-profile">Clinic profile</label>
-                <select id="clinic-profile" title="Companion allows informal chat if the model is down. Care profiles require Ollama.">
+                <select id="clinic-profile"
+                    title="Companion allows informal chat if the model is down. Care profiles require Ollama.">
                     <option value="companion">Companion</option>
                     <option value="between_sessions">Between sessions</option>
                     <option value="high_risk_watch">High-risk watch</option>
@@ -1326,11 +1522,14 @@
                 <button id="voice-button" class="voice-button" title="Click to speak">
                     <i class="fas fa-microphone"></i>
                 </button>
-                <label style="display:flex;align-items:center;gap:4px;font-size:0.78em;color:#cbd5e1;white-space:nowrap;cursor:pointer;" title="Automatically detect when you start and finish speaking">
+                <label
+                    style="display:flex;align-items:center;gap:4px;font-size:0.78em;color:#cbd5e1;white-space:nowrap;cursor:pointer;"
+                    title="Automatically detect when you start and finish speaking">
                     <input type="checkbox" id="handsfree-toggle">
                     Hands-free
                 </label>
-                <input type="text" id="text-input" class="text-input" placeholder="Type your message or click the microphone to speak..." />
+                <input type="text" id="text-input" class="text-input"
+                    placeholder="Type your message or click the microphone to speak..." />
                 <button id="send-button" class="send-button" title="Send message">
                     <i class="fas fa-paper-plane"></i>
                 </button>
@@ -1368,27 +1567,40 @@
                     Share mood/crisis/engagement trends (no transcripts)
                 </label>
                 <div id="clinician-trends">Off until you opt in.</div>
+                <button type="button" class="consent-btn keep" id="export-clinician-btn" style="margin-top:8px;">Export
+                    clinician JSON</button>
             </div>
 
             <div id="memory-drawer-card" class="recap-card">
                 <h3><i class="fas fa-brain"></i> What Tunda remembers</h3>
+                <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;flex-wrap:wrap;">
+                    <input id="vault-passphrase" type="password" placeholder="Optional vault passphrase"
+                        style="flex:1;min-width:120px;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);" />
+                    <button type="button" class="consent-btn keep" id="vault-unlock-btn">Unlock</button>
+                    <button type="button" class="consent-btn forget" id="vault-lock-btn">Lock</button>
+                    <span id="vault-status-badge" class="recap-text" style="font-size:0.78em;">Vault: open</span>
+                </div>
                 <div style="display:flex;gap:6px;margin-bottom:8px;">
-                    <select id="fact-category" style="padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);">
+                    <select id="fact-category"
+                        style="padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);">
                         <option value="preference">Preference</option>
                         <option value="tool">What helps</option>
                         <option value="trigger">Trigger</option>
                         <option value="goal">Goal</option>
                         <option value="note" selected>Note</option>
                     </select>
-                    <input id="fact-input" type="text" placeholder="e.g. Prefer slow pace" style="flex:1;min-width:0;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);" />
+                    <input id="fact-input" type="text" placeholder="e.g. Prefer slow pace"
+                        style="flex:1;min-width:0;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);" />
                     <button type="button" class="consent-btn keep" id="add-fact-btn">Save</button>
                 </div>
-                <div id="memory-facts-list" class="recap-text">Nothing saved yet. Add preferences or helpful tools anytime.</div>
+                <div id="memory-facts-list" class="recap-text">Nothing saved yet. Add preferences or helpful tools
+                    anytime.</div>
             </div>
 
             <div id="diagnostics-card" class="recap-card">
                 <details>
-                    <summary style="cursor:pointer;font-weight:600;"><i class="fas fa-gauge-high"></i> System &amp; latency</summary>
+                    <summary style="cursor:pointer;font-weight:600;"><i class="fas fa-gauge-high"></i> System &amp;
+                        latency</summary>
                     <div id="diagnostics-body" class="recap-text" style="margin-top:8px;">Loading status...</div>
                 </details>
             </div>
@@ -1445,22 +1657,22 @@
             recognition.lang = 'en-US';
         }
 
-        ws.onopen = function(event) {
+        ws.onopen = function (event) {
             updateStatus('<i class="fas fa-heart"></i> Connected to Tunda - Ready to listen!', 'success');
             tundaAvatar.classList.add('connected');
             setTimeout(playAvocadoSlice, 350);
         };
 
-        ws.onmessage = function(event) {
+        ws.onmessage = function (event) {
             const message = JSON.parse(event.data);
             handleWebSocketMessage(message);
         };
 
-        ws.onclose = function(event) {
+        ws.onclose = function (event) {
             updateStatus('<i class="fas fa-exclamation-triangle"></i> Disconnected from server', 'error');
             tundaAvatar.classList.remove('connected');
         };
-        
+
         let streamingBubble = null;
         let streamingUserShown = false;
         let wsTtsQueue = Promise.resolve();
@@ -1484,11 +1696,11 @@
                 if (gen === speechGeneration && message.pause_ms > 0) {
                     await new Promise((resolve) => setTimeout(resolve, Number(message.pause_ms)));
                 }
-            }).catch(() => {});
+            }).catch(() => { });
         }
 
         function handleWebSocketMessage(message) {
-            switch(message.type) {
+            switch (message.type) {
                 case 'session_started':
                     updateStatus(`<i class="fas fa-play"></i> Session started with Tunda`, 'success');
                     applyMemoryStatus(message.memory);
@@ -1533,11 +1745,12 @@
                     }
                     streamingUserShown = false;
                     attachCalibrationUI(assistantEl, message);
+                    attachGroundingFeedback(assistantEl, message.grounding);
                     attachCrisisHelp(assistantEl, message);
 
                     // Update status with personalized message if name is known
                     if (message.user_name) {
-                        updateStatus(`<i class="fas fa-heart"></i> Ready to listen and support you, ${message.user_name}...`, 'ready');
+                        updateStatus(`<i class="fas fa-heart"></i> Ready to listen and support you, ${escapeHtml(message.user_name)}...`, 'ready');
                     } else {
                         updateStatus('<i class="fas fa-heart"></i> Ready to listen and support you...', 'ready');
                     }
@@ -1616,6 +1829,10 @@
                 case 'response_feedback_ack':
                     updateStatus('<i class="fas fa-check"></i> Thanks — we noted how that reply landed.', 'success');
                     break;
+                case 'grounding_feedback_ack':
+                    if (Array.isArray(message.facts)) renderMemoryFacts(message.facts);
+                    updateStatus('<i class="fas fa-check"></i> Saved which grounding tool worked for you.', 'success');
+                    break;
                 case 'error':
                     updateStatus(`<i class="fas fa-exclamation-circle"></i> ${escapeHtml(message.message)}`, 'error');
                     tundaAvatar.classList.remove('listening', 'processing', 'speaking');
@@ -1644,7 +1861,7 @@
         }
 
         function stopTtsAudio() {
-            ttsSources.forEach((src) => { try { src.stop(); } catch (err) {} });
+            ttsSources.forEach((src) => { try { src.stop(); } catch (err) { } });
             ttsSources = [];
         }
 
@@ -1655,7 +1872,7 @@
             wsTtsQueue = Promise.resolve();
             isSpeakingReply = false;
             if (wasActive && ws.readyState === WebSocket.OPEN) {
-                try { ws.send(JSON.stringify({ type: 'barge_in' })); } catch (err) {}
+                try { ws.send(JSON.stringify({ type: 'barge_in' })); } catch (err) { }
             }
             stopBargeInMonitor();
             stopTtsAudio();
@@ -1720,7 +1937,7 @@
                 const data = new Uint8Array(analyser.fftSize);
                 const listen = () => {
                     if (generation !== speechGeneration || !isSpeakingReply) {
-                        ctx.close().catch(() => {});
+                        ctx.close().catch(() => { });
                         return;
                     }
                     analyser.getByteTimeDomainData(data);
@@ -1733,7 +1950,7 @@
                     if (rms > 0.08) {
                         bargeInHits += 1;
                         if (bargeInHits >= 6) {
-                            ctx.close().catch(() => {});
+                            ctx.close().catch(() => { });
                             stopSpeaking(true);
                             return;
                         }
@@ -1747,7 +1964,7 @@
                         bargeInRaf = requestAnimationFrame(listen);
                     }
                 }, 350);
-            }).catch(() => {});
+            }).catch(() => { });
         }
 
         function speakUnit(text, profile, voice) {
@@ -1804,7 +2021,7 @@
                 const { value, done } = await reader.read();
                 if (done) break;
                 if (generation !== speechGeneration) {
-                    try { await reader.cancel(); } catch (err) {}
+                    try { await reader.cancel(); } catch (err) { }
                     return played;
                 }
                 leftover += decoder.decode(value, { stream: true });
@@ -1891,7 +2108,7 @@
                 tundaAvatar.classList.remove('speaking');
             }
         }
-        
+
         function escapeHtml(str) {
             if (str == null) return '';
             return String(str)
@@ -1957,6 +2174,11 @@
             return digits ? `tel:${digits}` : '';
         }
 
+        function safeExternalUrl(value) {
+            const raw = String(value || '').trim();
+            return /^https?:\/\//i.test(raw) ? raw : '#';
+        }
+
         function attachCrisisHelp(messageEl, msg) {
             const resources = msg.crisis_resources;
             const tier = msg.safety_tier || msg.interaction_mode;
@@ -1966,7 +2188,7 @@
             const emergency = resources.emergency || '';
             const line = resources.crisis_line || '';
             const label = resources.crisis_label || 'a local crisis line';
-            const url = resources.crisis_url || '';
+            const url = safeExternalUrl(resources.crisis_url);
             const title = tier === 'imminent' ? 'Get help now' : 'You are not alone';
             const card = document.createElement('div');
             card.className = 'crisis-help-card';
@@ -1975,10 +2197,38 @@
                 <p>If you are in immediate danger, call emergency services. Tunda is a companion, not a crisis line.</p>
                 <p>
                     ${emergency ? `<a href="${telHref(emergency)}">Emergency: ${escapeHtml(emergency)}</a><br>` : ''}
-                    ${line ? `<a href="${telHref(line) || (url || '#')}">${escapeHtml(label)}: ${escapeHtml(line)}</a>` : ''}
+                    ${line ? `<a href="${telHref(line) || url}">${escapeHtml(label)}: ${escapeHtml(line)}</a>` : ''}
                 </p>
             `;
             messageEl.appendChild(card);
+        }
+
+        function attachGroundingFeedback(messageEl, grounding) {
+            if (!messageEl || !grounding || !grounding.id || ws.readyState !== WebSocket.OPEN) return;
+            const wrap = document.createElement('div');
+            wrap.className = 'calibration-feedback';
+            wrap.innerHTML = `
+                <div class="cal-row">
+                    <span>Grounding (${escapeHtml(grounding.title || grounding.id)}): did that help?</span>
+                    <button type="button" class="cal-btn cal-ground-yes">Yes, helped</button>
+                    <button type="button" class="cal-btn cal-ground-no">Not right now</button>
+                </div>
+            `;
+            let locked = false;
+            const sendChoice = (helpful) => {
+                if (locked) return;
+                locked = true;
+                ws.send(JSON.stringify({
+                    type: 'grounding_feedback',
+                    tool_id: grounding.id,
+                    title: grounding.title || grounding.id,
+                    helpful,
+                }));
+                wrap.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+            };
+            wrap.querySelector('.cal-ground-yes').addEventListener('click', () => sendChoice(true));
+            wrap.querySelector('.cal-ground-no').addEventListener('click', () => sendChoice(false));
+            messageEl.appendChild(wrap);
         }
 
         function attachCalibrationUI(messageEl, msg) {
@@ -2082,7 +2332,7 @@
             };
             return icons[emotion] || '<i class="fas fa-circle" style="color: #bdc3c7;"></i>';
         }
-        
+
         function sendMessage() {
             stopSpeaking(false);
             const text = textInput.value.trim();
@@ -2166,8 +2416,11 @@
                 let speechActive = !handsFree;
                 let speechHits = 0;
                 let silenceSamples = 0;
+                let utteranceSamples = 0;
+                let noiseFloor = 0.008;
                 const sampleRate = recContext.sampleRate || 16000;
-                const silenceLimitSamples = Math.round(sampleRate * 1.1);
+                const baseSilenceSamples = Math.round(sampleRate * 1.15);
+                const thoughtfulSilenceSamples = Math.round(sampleRate * 1.85);
 
                 const onAudioFrame = (frame) => {
                     if (!isRecording) return;
@@ -2176,32 +2429,55 @@
                         return;
                     }
                     let sumSq = 0;
-                    for (let i = 0; i < frame.length; i += 1) sumSq += frame[i] * frame[i];
+                    let crossings = 0;
+                    for (let i = 0; i < frame.length; i += 1) {
+                        const s = frame[i];
+                        sumSq += s * s;
+                        if (i > 0 && ((s >= 0) !== (frame[i - 1] >= 0))) crossings += 1;
+                    }
                     const rms = Math.sqrt(sumSq / Math.max(1, frame.length));
+                    const zcr = frame.length > 1 ? crossings / (frame.length - 1) : 0;
+                    const speechBandValid = zcr >= 0.015 && zcr <= 0.45;
+                    const onsetGate = Math.max(0.016, noiseFloor * 2.2);
+                    const continueGate = Math.max(0.010, noiseFloor * 1.5);
+
+                    if (!speechActive && rms <= onsetGate) {
+                        noiseFloor = Math.min(0.06, Math.max(0.003, 0.94 * noiseFloor + 0.06 * rms));
+                    }
+
                     if (!speechActive) {
                         preRoll.push(frame);
                         if (preRoll.length > 6) preRoll.shift();
-                        if (rms > 0.018) {
+                        if (rms > onsetGate && speechBandValid) {
                             speechHits += 1;
                             if (speechHits >= 2) {
                                 if (isSpeakingReply) stopSpeaking(false);
                                 speechActive = true;
                                 silenceSamples = 0;
-                                preRoll.forEach((p) => recBuffers.push(p));
+                                utteranceSamples = 0;
+                                preRoll.forEach((p) => {
+                                    recBuffers.push(p);
+                                    utteranceSamples += p.length;
+                                });
                                 preRoll.length = 0;
-                                updateStatus('<i class="fas fa-microphone"></i> Speech detected — listening...', 'recording');
+                                updateStatus('<i class="fas fa-microphone"></i> Speech detected — take your time...', 'recording');
                             }
                         } else {
                             speechHits = 0;
                         }
                     } else {
                         recBuffers.push(frame);
-                        if (rms <= 0.012) {
+                        utteranceSamples += frame.length;
+                        if (rms <= continueGate) {
                             silenceSamples += frame.length;
-                            if (silenceSamples >= silenceLimitSamples) {
+                            // Short tentative utterances get an extended thoughtful-pause grace window
+                            const targetSilence = utteranceSamples < Math.round(sampleRate * 1.3)
+                                ? thoughtfulSilenceSamples
+                                : baseSilenceSamples;
+                            if (silenceSamples >= targetSilence) {
                                 stopVoiceRecording(true);
                             }
-                        } else {
+                        } else if (speechBandValid || rms > onsetGate) {
                             silenceSamples = 0;
                         }
                     }
@@ -2238,15 +2514,15 @@
                 mute.connect(recContext.destination);
             } catch (err) {
                 if (recognition) {
-                    recognition.onresult = function(event) {
+                    recognition.onresult = function (event) {
                         textInput.value = event.results[0][0].transcript;
                         sendMessage();
                     };
-                    recognition.onerror = function() {
+                    recognition.onerror = function () {
                         updateStatus('<i class="fas fa-exclamation-circle"></i> Speech recognition error', 'error');
                         stopVoiceRecording();
                     };
-                    recognition.onend = function() { stopVoiceRecording(); };
+                    recognition.onend = function () { stopVoiceRecording(); };
                     recognition.start();
                     return;
                 }
@@ -2263,12 +2539,12 @@
             voiceButton.innerHTML = '<i class="fas fa-microphone"></i>';
             tundaAvatar.classList.remove('listening');
             if (recognition) {
-                try { recognition.stop(); } catch (err) {}
+                try { recognition.stop(); } catch (err) { }
             }
-            if (recNode) { try { recNode.disconnect(); } catch (err) {} recNode = null; }
+            if (recNode) { try { recNode.disconnect(); } catch (err) { } recNode = null; }
             if (recStream) { recStream.getTracks().forEach((t) => t.stop()); recStream = null; }
             const sampleRate = recContext ? recContext.sampleRate : 16000;
-            if (recContext) { try { await recContext.close(); } catch (err) {} recContext = null; }
+            if (recContext) { try { await recContext.close(); } catch (err) { } recContext = null; }
 
             if (!recBuffers.length) {
                 updateStatus('<i class="fas fa-heart"></i> Ready to listen and support you...', 'ready');
@@ -2317,7 +2593,7 @@
                 content += `
                     <div class="pattern-item">
                         <strong>${icon} Most Common Emotion:</strong>
-                        <span style="text-transform: capitalize;">${patterns.most_common_emotion}</span>
+                        <span style="text-transform: capitalize;">${escapeHtml(patterns.most_common_emotion)}</span>
                     </div>
                 `;
             }
@@ -2326,13 +2602,13 @@
                 const trendIcon = patterns.recent_trend === 'improving' ?
                     '<i class="fas fa-arrow-up" style="color: #27ae60;"></i>' :
                     patterns.recent_trend === 'declining' ?
-                    '<i class="fas fa-arrow-down" style="color: #e74c3c;"></i>' :
-                    '<i class="fas fa-minus" style="color: #f39c12;"></i>';
+                        '<i class="fas fa-arrow-down" style="color: #e74c3c;"></i>' :
+                        '<i class="fas fa-minus" style="color: #f39c12;"></i>';
 
                 content += `
                     <div class="pattern-item">
                         <strong>${trendIcon} Recent Trend:</strong>
-                        <span style="text-transform: capitalize;">${patterns.recent_trend}</span>
+                        <span style="text-transform: capitalize;">${escapeHtml(patterns.recent_trend)}</span>
                     </div>
                 `;
             }
@@ -2341,7 +2617,7 @@
                 content += `
                     <div class="pattern-item">
                         <strong><i class="fas fa-comments"></i> Total Interactions:</strong>
-                        ${patterns.total_interactions}
+                        ${escapeHtml(patterns.total_interactions)}
                     </div>
                 `;
             }
@@ -2409,7 +2685,7 @@
             carePlanContent.innerHTML = content;
             carePlanSection.style.display = 'block';
         }
-        
+
         const helpRegion = document.getElementById('help-region');
         const regionHint = document.getElementById('region-hint');
         const REGION_STORAGE_KEY = 'tunda_help_region';
@@ -2429,7 +2705,7 @@
             if (!selected) return;
             helpRegion.value = selected.code;
             regionHint.textContent = formatRegionHint(selected);
-            try { localStorage.setItem(REGION_STORAGE_KEY, selected.code); } catch (err) {}
+            try { localStorage.setItem(REGION_STORAGE_KEY, selected.code); } catch (err) { }
         }
 
         async function loadHelpRegions() {
@@ -2439,7 +2715,7 @@
                 const data = await res.json();
                 const regions = data.regions || [];
                 helpRegion.innerHTML = regions.map((row) =>
-                    `<option value="${row.code}">${row.label}</option>`
+                    `<option value="${escapeHtml(row.code)}">${escapeHtml(row.label)}</option>`
                 ).join('');
                 const saved = (() => { try { return localStorage.getItem(REGION_STORAGE_KEY); } catch (err) { return null; } })();
                 applyRegionSelection(regions, saved || data.default || 'US');
@@ -2468,7 +2744,7 @@
                 if (sel && data.profile) sel.value = data.profile;
                 if (sel && data.allow_web_profile_switch === false) sel.disabled = true;
                 applyCareBanner(data);
-            } catch (err) {}
+            } catch (err) { }
         }
 
         function applyMemoryStatus(status) {
@@ -2519,7 +2795,7 @@
             }
             el.innerHTML = days.map((day) => {
                 const flags = Object.keys(day.crisis_flags || {}).join(', ') || 'none';
-                return `<div class="trend-row"><span>${escapeHtml(day.date)}</span><span>${day.top_mood} · ${day.turns} turns · flags: ${escapeHtml(flags)}</span></div>`;
+                return `<div class="trend-row"><span>${escapeHtml(day.date)}</span><span>${escapeHtml(day.top_mood)} · ${escapeHtml(day.turns)} turns · flags: ${escapeHtml(flags)}</span></div>`;
             }).join('');
         }
 
@@ -2550,7 +2826,7 @@
         if (copyRecap) {
             copyRecap.addEventListener('click', async () => {
                 const text = document.getElementById('recap-text')?.textContent || '';
-                try { await navigator.clipboard.writeText(text); updateStatus('<i class="fas fa-copy"></i> Recap copied.', 'success'); } catch (err) {}
+                try { await navigator.clipboard.writeText(text); updateStatus('<i class="fas fa-copy"></i> Recap copied.', 'success'); } catch (err) { }
             });
         }
         const clinicianShare = document.getElementById('clinician-share');
@@ -2559,6 +2835,70 @@
                 ws.send(JSON.stringify({ type: 'clinician_share', enabled: clinicianShare.checked }));
             });
         }
+        const exportClinicianBtn = document.getElementById('export-clinician-btn');
+        if (exportClinicianBtn) {
+            exportClinicianBtn.addEventListener('click', async () => {
+                try {
+                    const res = await fetch(`/api/clinician/export?client_id=${encodeURIComponent(clientId)}`);
+                    const data = await res.json();
+                    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'tunda-clinician-summary.json';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    updateStatus('<i class="fas fa-download"></i> Clinician summary exported (no transcripts).', 'success');
+                } catch (err) {
+                    updateStatus('<i class="fas fa-exclamation-circle"></i> Could not export summary.', 'error');
+                }
+            });
+        }
+        function applyVaultBadge(info) {
+            const badge = document.getElementById('vault-status-badge');
+            if (!badge || !info) return;
+            if (info.locked) {
+                badge.textContent = 'Vault: locked';
+            } else if (info.passphrase_protected) {
+                badge.textContent = 'Vault: unlocked (RAM key)';
+            } else {
+                badge.textContent = info.encrypted ? 'Vault: encrypted' : 'Vault: open';
+            }
+        }
+        const vaultPassInput = document.getElementById('vault-passphrase');
+        const vaultUnlockBtn = document.getElementById('vault-unlock-btn');
+        const vaultLockBtn = document.getElementById('vault-lock-btn');
+        if (vaultUnlockBtn && vaultPassInput) {
+            vaultUnlockBtn.addEventListener('click', async () => {
+                const passphrase = vaultPassInput.value;
+                const res = await fetch('/api/memory/vault/unlock', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ passphrase }),
+                });
+                const data = await res.json();
+                applyVaultBadge(data);
+                if (res.ok && data.unlocked) {
+                    vaultPassInput.value = '';
+                    updateStatus('<i class="fas fa-unlock"></i> Vault unlocked in memory.', 'success');
+                    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'get_memory_facts' }));
+                } else {
+                    updateStatus('<i class="fas fa-lock"></i> Wrong passphrase.', 'error');
+                }
+            });
+        }
+        if (vaultLockBtn) {
+            vaultLockBtn.addEventListener('click', async () => {
+                const res = await fetch('/api/memory/vault/lock', { method: 'POST' });
+                const data = await res.json();
+                applyVaultBadge(data);
+                renderMemoryFacts([]);
+                updateStatus('<i class="fas fa-lock"></i> Vault locked — RAM memory cleared.', 'success');
+            });
+        }
+        fetch('/api/memory/vault/status').then((r) => r.json()).then(applyVaultBadge).catch(() => { });
         function renderMemoryFacts(facts) {
             const el = document.getElementById('memory-facts-list');
             if (!el) return;
@@ -2610,28 +2950,28 @@
             });
         }
 
-        textInput.addEventListener('keydown', function(e) {
+        textInput.addEventListener('keydown', function (e) {
             if (isSpeakingReply && e.key !== 'Shift' && e.key !== 'Meta' && e.key !== 'Control' && e.key !== 'Alt') {
                 stopSpeaking(false);
             }
         });
 
-        textInput.addEventListener('keypress', function(e) {
+        textInput.addEventListener('keypress', function (e) {
             if (e.key === 'Enter') {
                 sendMessage();
             }
         });
 
-        textInput.addEventListener('focus', function() {
+        textInput.addEventListener('focus', function () {
             this.style.background = '#e2e8f0';
         });
 
-        textInput.addEventListener('blur', function() {
+        textInput.addEventListener('blur', function () {
             this.style.background = '#f8fafc';
         });
 
         // Tunda avatar click interaction
-        tundaAvatar.addEventListener('click', function() {
+        tundaAvatar.addEventListener('click', function () {
             if (isSpeakingReply) {
                 stopSpeaking(true);
                 return;
@@ -2655,7 +2995,7 @@
 
         // Initialize speech synthesis voices
         if ('speechSynthesis' in window) {
-            speechSynthesis.onvoiceschanged = function() {
+            speechSynthesis.onvoiceschanged = function () {
                 // Voices are loaded
             };
         }
@@ -2685,7 +3025,7 @@
                 if (stage.tts_ttfa) latencies.push(`TTS TTFA ${Math.round(stage.tts_ttfa)}ms`);
                 el.innerHTML = `<div>${escapeHtml(parts.join(' · '))}</div>` +
                     (latencies.length ? `<div style="margin-top:4px;opacity:0.85;">${escapeHtml(latencies.join(' · '))}</div>` : '');
-            } catch (err) {}
+            } catch (err) { }
         }
 
         // Request initial emotion patterns
@@ -2699,4 +3039,5 @@
         }, 2000);
     </script>
 </body>
+
 </html>

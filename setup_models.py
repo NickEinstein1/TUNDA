@@ -45,6 +45,9 @@ class ModelSetup:
         
         # Setup Piper TTS models
         self.setup_piper_tts()
+
+        # Setup Silero VAD model
+        self.setup_silero_vad()
         
         # Setup Ollama (optional)
         self.setup_ollama()
@@ -217,6 +220,22 @@ class ModelSetup:
             else:
                 print(f"✅ {voice['name']} already exists")
     
+    def setup_silero_vad(self):
+        """Download Silero VAD ONNX model for accurate turn-taking."""
+        print("\n🎙️ Setting up Silero VAD...")
+        vad_dir = self.models_dir / "vad"
+        vad_dir.mkdir(exist_ok=True)
+        vad_file = vad_dir / "silero_vad.onnx"
+        if vad_file.exists():
+            print("✅ Silero VAD ONNX already exists")
+            return
+        url = "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx"
+        try:
+            self.download_file(url, vad_file)
+            print("✅ Downloaded Silero VAD ONNX")
+        except Exception as e:
+            print(f"⚠️  Could not download Silero VAD ONNX ({e}); adaptive signal VAD fallback remains active")
+
     def setup_ollama(self):
         """Setup Ollama for local LLM."""
         print("\n🧠 Setting up Ollama (optional)...")
@@ -251,6 +270,8 @@ class ModelSetup:
             "logs",
             "models/whisper",
             "models/piper_voices",
+            "models/kokoro",
+            "models/vad",
             "models/emotion_model"
         ]
         

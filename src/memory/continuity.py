@@ -128,3 +128,76 @@ def clinician_trends(sessions: List[Any]) -> Dict[str, Any]:
         "session_count": sum(1 for s in sessions if getattr(s, "persist_consent", None) is True),
         "days": days,
     }
+
+
+def clinician_export_bundle(
+    sessions: List[Any],
+    current_session: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Build a structured zero-transcript clinician pre-visit summary bundle."""
+    consented = [s for s in sessions if getattr(s, "persist_consent", None) is True]
+    if current_session is not None and getattr(current_session, "persist_consent", None) is True:
+        if all(getattr(s, "session_id", None) != getattr(current_session, "session_id", None) for s in consented):
+            consented.append(current_session)
+
+    trend_pool = list(consented)
+    if (
+        current_session is not None
+        and getattr(current_session, "clinician_share", False)
+        and current_session not in trend_pool
+    ):
+        trend_pool.append(current_session)
+
+    trends = clinician_trends(trend_pool)
+
+    helpful_counts: Dict[str, Dict[str, Any]] = {}
+    approved_facts: List[Dict[str, str]] = []
+    seen_facts: set[str] = set()
+    theme_texts: List[str] = []
+
+    target_sessions = trend_pool or ([current_session] if current_session is not None else [])
+    for sess in target_sessions:
+        if sess is None:
+            continue
+        for turn in getattr(sess, "turns", []) or []:
+            text = getattr(turn, "user_text", "")
+            if text:
+                theme_texts.append(text)
+        prefs = getattr(sess, "user_preferences", {}) or {}
+        fb = prefs.get("grounding_feedback") or {}
+        if isinstance(fb, dict):
+            for tid, stats in fb.items():
+                if not isinstance(stats, dict):
+                    continue
+                entry = helpful_counts.setdefault(
+                    tid,
+                    {"tool_id": tid, "title": stats.get("title") or tid, "helpful": 0, "not_helpful": 0},
+                )
+                entry["helpful"] += int(stats.get("helpful", 0) or 0)
+                entry["not_helpful"] += int(stats.get("not_helpful", 0) or 0)
+        for fact in getattr(sess, "remembered_facts", []) or []:
+            if not isinstance(fact, dict):
+                continue
+            ftext = str(fact.get("text") or "").strip()
+            cat = str(fact.get("category") or "note").strip()
+            dedup = f"{cat}:{ftext.lower()}"
+            if ftext and dedup not in seen_facts:
+                seen_facts.add(dedup)
+                approved_facts.append({"category": cat, "text": ftext})
+
+    latest_recap = ""
+    if current_session is not None:
+        latest_recap = build_shareable_recap(current_session)
+    elif consented:
+        latest_recap = build_shareable_recap(consented[-1])
+
+    return {
+        "includes_transcripts": False,
+        "generated_at": datetime.now().isoformat(),
+        "session_count": trends.get("session_count", 0),
+        "days": trends.get("days", []),
+        "themes": extract_themes(theme_texts, limit=5),
+        "helpful_tools": sorted(helpful_counts.values(), key=lambda x: x["helpful"], reverse=True),
+        "approved_facts": approved_facts,
+        "recap": latest_recap,
+    }

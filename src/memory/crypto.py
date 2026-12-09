@@ -71,12 +71,25 @@ def load_or_create_key(key_file: str | Path) -> bytes:
     return key
 
 
+def is_encrypted_envelope(path: str | Path) -> bool:
+    """Return True when ``path`` contains a TUNDA encrypted envelope."""
+    p = Path(path)
+    if not p.exists():
+        return False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and data.get("tunda_memory") == ENVELOPE_VERSION
+    except Exception:
+        return False
+
+
 class EncryptedJsonStore:
     """Read/write JSON, optionally Fernet-encrypted on disk."""
 
     def __init__(self, path: str | Path, encrypt: bool = True, key: Optional[bytes] = None, key_file: str = "data/.memory_key"):
         self.path = Path(path)
         self.encrypt = encrypt
+        self.key_file = key_file
         self._fernet = None
         if encrypt:
             if not _CRYPTO:
@@ -84,9 +97,24 @@ class EncryptedJsonStore:
             material = key or load_or_create_key(key_file)
             self._fernet = Fernet(material)
 
+    def set_key(self, key: bytes) -> None:
+        """Install an in-memory Fernet key (never written to disk)."""
+        if not _CRYPTO:
+            raise RuntimeError("Install cryptography to encrypt memory at rest.")
+        self._fernet = Fernet(key)
+
+    def lock(self) -> None:
+        """Clear the in-memory Fernet cipher so reads/writes require unlock."""
+        self._fernet = None
+
+    def is_locked(self) -> bool:
+        return bool(self.encrypt and self._fernet is None)
+
     def read(self) -> Any:
         if not self.path.exists():
             return []
+        if self.is_locked():
+            raise RuntimeError("Memory vault is locked.")
         raw = self.path.read_text(encoding="utf-8")
         data = json.loads(raw)
         if isinstance(data, dict) and data.get("tunda_memory") == ENVELOPE_VERSION:
@@ -100,6 +128,8 @@ class EncryptedJsonStore:
         return data
 
     def write(self, obj: Any) -> None:
+        if self.is_locked():
+            raise RuntimeError("Memory vault is locked.")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.encrypt and self._fernet:
             token = self._fernet.encrypt(json.dumps(obj, ensure_ascii=False).encode("utf-8"))

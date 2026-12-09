@@ -8,7 +8,7 @@ import os
 import re
 import base64
 import time as time_mod
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from pathlib import Path
 from dataclasses import dataclass
 import time
@@ -33,101 +33,261 @@ class SynthesisResult:
     synthesis_time: float
     voice_used: str
     success: bool
+    rate_applied_natively: bool = False
+    preserve_pitch: bool = False
+    backend: str = "system"
 
 
 class PiperTTSProvider:
-    """Piper TTS provider for high-quality speech synthesis."""
-    
+    """Unified neural + system TTS provider (Kokoro, Piper Python/CLI, system TTS)."""
+
     def __init__(self):
         self.config = config.text_to_speech
         self.audio_processor = AudioProcessor(sample_rate=config.audio.sample_rate)
         self.voices_path = config.get_model_path("piper_voices")
+        self.kokoro_path = config.get_model_path("kokoro")
+        self._piper_models: Dict[str, Any] = {}
+        self._kokoro_pipeline: Any = None
         self.available_voices = self._discover_voices()
-    
+
     def _discover_voices(self) -> Dict[str, str]:
-        """Discover available Piper voices."""
+        """Discover available local Piper and Kokoro voices."""
         voices = {}
-        
-        # Check for downloaded voice models
+
         if self.voices_path.exists():
             for voice_file in self.voices_path.glob("*.onnx"):
                 voice_name = voice_file.stem
                 voices[voice_name] = str(voice_file)
-        
-        # Add some default voice mappings
+
         default_voices = {
             "en_US-lessac-medium": "en_US-lessac-medium.onnx",
             "en_US-amy-medium": "en_US-amy-medium.onnx",
-            "en_US-ryan-high": "en_US-ryan-high.onnx"
+            "en_US-ryan-high": "en_US-ryan-high.onnx",
+            "af_heart": "kokoro:af_heart",
+            "af_bella": "kokoro:af_bella",
         }
-        
+
         for voice_name, filename in default_voices.items():
             if voice_name not in voices:
                 voices[voice_name] = filename
-        
+
         return voices
-    
+
+    def _resolve_piper_model_path(self, voice: str) -> Optional[str]:
+        """Resolve a voice name or path strictly within ``self.voices_path``."""
+        if not voice or voice == "default" or str(voice).startswith("kokoro:"):
+            return None
+        base_dir = self.voices_path.resolve()
+
+        def _inside_voices_dir(p: Path) -> Optional[str]:
+            try:
+                resolved = p.resolve()
+                if resolved.suffix == ".onnx" and resolved.exists() and resolved.is_relative_to(base_dir):
+                    return str(resolved)
+            except Exception:
+                return None
+            return None
+
+        mapped = self.available_voices.get(voice)
+        if mapped and not str(mapped).startswith("kokoro:"):
+            hit = _inside_voices_dir(Path(mapped)) or _inside_voices_dir(self.voices_path / Path(mapped).name)
+            if hit:
+                return hit
+
+        safe_name = Path(str(voice)).name
+        candidate_name = safe_name if safe_name.endswith(".onnx") else f"{safe_name}.onnx"
+        return _inside_voices_dir(self.voices_path / candidate_name)
+
+    def _resample_to_target(self, audio: np.ndarray, orig_sr: int) -> np.ndarray:
+        """Resample waveform cleanly to ``self.audio_processor.sample_rate``."""
+        arr = np.asarray(audio, dtype=np.float32).flatten()
+        target_sr = int(self.audio_processor.sample_rate)
+        if len(arr) == 0 or orig_sr <= 0 or orig_sr == target_sr:
+            return arr
+        try:
+            from scipy import signal
+            num_samples = max(1, int(round(len(arr) * target_sr / float(orig_sr))))
+            return np.asarray(signal.resample(arr, num_samples), dtype=np.float32)
+        except Exception:
+            x_old = np.linspace(0.0, 1.0, len(arr), endpoint=False)
+            num_samples = max(1, int(round(len(arr) * target_sr / float(orig_sr))))
+            x_new = np.linspace(0.0, 1.0, num_samples, endpoint=False)
+            return np.interp(x_new, x_old, arr).astype(np.float32)
+
     def synthesize(self, text: str, voice: Optional[str] = None, speaking_rate: float = 1.0) -> SynthesisResult:
-        """Synthesize speech from text using Piper."""
+        """Synthesize speech from text using the configured or best available backend."""
         start_time = time.time()
         text = _strip_ssml(text)
+        provider_pref = str(getattr(self.config, "provider", "system") or "system").strip().lower()
 
         try:
-            # Choose voice
             voice_name = voice or self.config.voice_model
 
-            # If using system provider or voice is "default", skip Piper
-            if self.config.provider == "system" or voice_name == "default":
+            if provider_pref == "system":
                 return self._synthesize_with_system_tts(text, start_time, speaking_rate=speaking_rate)
 
-            # Try to use piper-tts if available
-            audio = self._synthesize_with_piper(text, voice_name, speaking_rate=speaking_rate)
-
-            if audio is not None:
-                synthesis_time = time.time() - start_time
-                return SynthesisResult(
-                    audio=audio,
-                    sample_rate=self.audio_processor.sample_rate,
-                    synthesis_time=synthesis_time,
-                    voice_used=voice_name,
-                    success=True
+            if provider_pref in {"auto", "kokoro"}:
+                kokoro_audio = self._synthesize_with_kokoro(
+                    text,
+                    voice_name,
+                    speaking_rate=speaking_rate,
                 )
-            else:
-                # Fall back to system TTS
-                return self._synthesize_with_system_tts(text, start_time)
+                if kokoro_audio is not None:
+                    return SynthesisResult(
+                        audio=kokoro_audio,
+                        sample_rate=self.audio_processor.sample_rate,
+                        synthesis_time=time.time() - start_time,
+                        voice_used=f"kokoro:{voice_name}",
+                        success=True,
+                        rate_applied_natively=True,
+                        preserve_pitch=True,
+                        backend="kokoro",
+                    )
+
+            if provider_pref in {"auto", "piper", "kokoro"}:
+                piper_voice = voice_name
+                if piper_voice == "default" and provider_pref in {"auto", "piper"}:
+                    piper_voice = "en_US-lessac-medium"
+                piper_audio = self._synthesize_with_piper(
+                    text,
+                    piper_voice,
+                    speaking_rate=speaking_rate,
+                )
+                if piper_audio is not None:
+                    return SynthesisResult(
+                        audio=piper_audio,
+                        sample_rate=self.audio_processor.sample_rate,
+                        synthesis_time=time.time() - start_time,
+                        voice_used=piper_voice,
+                        success=True,
+                        rate_applied_natively=True,
+                        preserve_pitch=True,
+                        backend="piper",
+                    )
+
+            logger.info("Falling back to system TTS (provider=%s)", provider_pref)
+            return self._synthesize_with_system_tts(text, start_time, speaking_rate=speaking_rate)
 
         except Exception as e:
-            logger.error(f"Piper TTS synthesis failed: {e}")
-            return self._synthesize_with_system_tts(text, start_time)
-    
-    def _synthesize_with_piper(self, text: str, voice: str, speaking_rate: float = 1.0) -> Optional[np.ndarray]:
-        """Synthesize using Piper TTS."""
+            logger.error(f"TTS synthesis failed: {e}")
+            return self._synthesize_with_system_tts(text, start_time, speaking_rate=speaking_rate)
+
+    def _synthesize_with_kokoro(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        speaking_rate: float = 1.0,
+    ) -> Optional[np.ndarray]:
+        """Synthesize warm neural speech using Kokoro (`kokoro_onnx` or `kokoro`) if installed."""
+        voice_id = str(voice or "af_heart")
+        if voice_id.startswith("kokoro:"):
+            voice_id = voice_id.split(":", 1)[1]
+        elif voice_id in {"default", "en_US-lessac-medium", "en_US-amy-medium", "en_US-ryan-high"}:
+            voice_id = str(getattr(self.config, "kokoro_voice", "af_heart") or "af_heart")
+
+        speed = float(np.clip(speaking_rate, 0.65, 1.35))
+
         try:
-            # Check if piper is available
-            result = subprocess.run(["piper", "--help"], 
-                                  capture_output=True, text=True, timeout=5)
+            onnx_path = self.kokoro_path / "kokoro-v1.0.onnx"
+            voices_bin = self.kokoro_path / "voices-v1.0.bin"
+            if onnx_path.exists() and voices_bin.exists():
+                from kokoro_onnx import Kokoro  # type: ignore
+
+                if self._kokoro_pipeline is None or not isinstance(self._kokoro_pipeline, Kokoro):
+                    self._kokoro_pipeline = Kokoro(str(onnx_path), str(voices_bin))
+                samples, sr = self._kokoro_pipeline.create(
+                    text,
+                    voice=voice_id,
+                    speed=speed,
+                    lang="en-us",
+                )
+                return self._resample_to_target(samples, int(sr))
+        except ImportError:
+            pass
+        except Exception as e:
+            logger.debug("kokoro_onnx synthesis skipped: %s", e)
+
+        try:
+            from kokoro import KPipeline  # type: ignore
+
+            if self._kokoro_pipeline is None:
+                self._kokoro_pipeline = KPipeline(lang_code="a")
+            segments = []
+            for _, _, audio_chunk in self._kokoro_pipeline(text, voice=voice_id, speed=speed):
+                if audio_chunk is not None:
+                    segments.append(np.asarray(audio_chunk, dtype=np.float32).flatten())
+            if segments:
+                combined = np.concatenate(segments)
+                return self._resample_to_target(combined, 24000)
+        except ImportError:
+            pass
+        except Exception as e:
+            logger.debug("kokoro pipeline synthesis skipped: %s", e)
+
+        return None
+
+    def _synthesize_with_piper(self, text: str, voice: str, speaking_rate: float = 1.0) -> Optional[np.ndarray]:
+        """Synthesize using Piper TTS (in-process Python library first, then CLI)."""
+        model_path = self._resolve_piper_model_path(voice)
+        if not model_path:
+            return None
+        length_scale = max(0.75, min(1.5, 1.0 / max(float(speaking_rate), 0.55)))
+
+        try:
+            from piper.voice import PiperVoice  # type: ignore
+
+            piper_model = self._piper_models.get(model_path)
+            if piper_model is None:
+                piper_model = PiperVoice.load(model_path)
+                self._piper_models[model_path] = piper_model
+
+            pcm_chunks = []
+            orig_sr = getattr(getattr(piper_model, "config", None), "sample_rate", 22050)
+            if hasattr(piper_model, "synthesize_stream_raw"):
+                try:
+                    stream = piper_model.synthesize_stream_raw(text, length_scale=length_scale)
+                except TypeError:
+                    stream = piper_model.synthesize_stream_raw(text)
+                for raw_bytes in stream:
+                    pcm_chunks.append(np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0)
+            elif hasattr(piper_model, "synthesize"):
+                for chunk in piper_model.synthesize(text):
+                    arr = getattr(chunk, "audio_float_array", None)
+                    if arr is not None:
+                        pcm_chunks.append(np.asarray(arr, dtype=np.float32))
+                    elif hasattr(chunk, "audio_int16_bytes"):
+                        pcm_chunks.append(
+                            np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                        )
+                    orig_sr = int(getattr(chunk, "sample_rate", orig_sr))
+            if pcm_chunks:
+                return self._resample_to_target(np.concatenate(pcm_chunks), int(orig_sr))
+        except ImportError:
+            pass
+        except Exception as e:
+            logger.warning("In-process PiperVoice failed: %s", e)
+
+        try:
+            result = subprocess.run(["piper", "--help"], capture_output=True, text=True, timeout=5)
             if result.returncode != 0:
                 logger.warning("Piper TTS not found in PATH")
                 return None
-            
-            # Create temporary files
+
             with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as text_file:
                 text_file.write(text)
                 text_file_path = text_file.name
-            
+
             with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as audio_file:
                 audio_file_path = audio_file.name
-            
+
             try:
-                # Run Piper TTS
-                length_scale = max(0.75, min(1.5, 1.0 / max(float(speaking_rate), 0.55)))
                 cmd = [
                     "piper",
-                    "--model", voice,
+                    "--model", model_path,
                     "--output_file", audio_file_path,
                     "--length-scale", f"{length_scale:.2f}",
                 ]
-                
+
                 with open(text_file_path, 'r') as input_file:
                     result = subprocess.run(
                         cmd,
@@ -136,23 +296,21 @@ class PiperTTSProvider:
                         text=True,
                         timeout=30
                     )
-                
+
                 if result.returncode == 0 and os.path.exists(audio_file_path):
-                    # Load generated audio
                     audio, _ = self.audio_processor.load_audio(audio_file_path)
                     return audio
                 else:
                     logger.warning(f"Piper TTS failed: {result.stderr}")
                     return None
-                    
+
             finally:
-                # Clean up temporary files
                 try:
                     os.unlink(text_file_path)
                     os.unlink(audio_file_path)
-                except:
+                except Exception:
                     pass
-                    
+
         except subprocess.TimeoutExpired:
             logger.warning("Piper TTS timed out")
             return None
@@ -170,17 +328,20 @@ class PiperTTSProvider:
             audio = None
             
             # Windows SAPI
+            rate_applied_natively = False
             if os.name == 'nt':
                 audio = self._synthesize_with_sapi(text)
-            
+
             # macOS say command
             elif os.name == 'posix' and os.uname().sysname == 'Darwin':
                 audio = self._synthesize_with_say(text, speaking_rate=speaking_rate)
-            
+                rate_applied_natively = True
+
             # Linux espeak
             elif os.name == 'posix':
-                audio = self._synthesize_with_espeak(text)
-            
+                audio = self._synthesize_with_espeak(text, speaking_rate=speaking_rate)
+                rate_applied_natively = True
+
             if audio is not None:
                 synthesis_time = time.time() - start_time
                 return SynthesisResult(
@@ -188,7 +349,10 @@ class PiperTTSProvider:
                     sample_rate=self.audio_processor.sample_rate,
                     synthesis_time=synthesis_time,
                     voice_used="system",
-                    success=True
+                    success=True,
+                    rate_applied_natively=rate_applied_natively,
+                    preserve_pitch=False,
+                    backend="system",
                 )
             
         except Exception as e:
@@ -243,45 +407,61 @@ class PiperTTSProvider:
             return None
     
     def _synthesize_with_say(self, text: str, speaking_rate: float = 1.0) -> Optional[np.ndarray]:
-        """Synthesize using macOS say command."""
+        """Synthesize using macOS say command without CLI flag injection."""
         try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.txt', delete=False) as txt_file:
+                txt_file.write(text)
+                txt_path = txt_file.name
             with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as temp_file:
                 temp_path = temp_file.name
-            
-            wpm = int(np.clip(170 * float(speaking_rate), 110, 200))
-            result = subprocess.run([
-                "say", "-r", str(wpm), "-o", temp_path, "--data-format=LEI16@22050", text
-            ], capture_output=True, text=True, timeout=30)
-            
-            if result.returncode == 0 and os.path.exists(temp_path):
-                audio, _ = self.audio_processor.load_audio(temp_path)
-                os.unlink(temp_path)
-                return audio
-            
-            return None
-            
+
+            try:
+                wpm = int(np.clip(170 * float(speaking_rate), 110, 200))
+                result = subprocess.run([
+                    "say", "-r", str(wpm), "-o", temp_path, "--data-format=LEI16@22050", "-f", txt_path
+                ], capture_output=True, text=True, timeout=30)
+
+                if result.returncode == 0 and os.path.exists(temp_path):
+                    audio, _ = self.audio_processor.load_audio(temp_path)
+                    return audio
+                return None
+            finally:
+                for p in (txt_path, temp_path):
+                    try:
+                        os.unlink(p)
+                    except Exception:
+                        pass
+
         except Exception as e:
             logger.warning(f"macOS say command error: {e}")
             return None
-    
-    def _synthesize_with_espeak(self, text: str) -> Optional[np.ndarray]:
-        """Synthesize using espeak."""
+
+    def _synthesize_with_espeak(self, text: str, speaking_rate: float = 1.0) -> Optional[np.ndarray]:
+        """Synthesize using espeak without CLI flag injection."""
         try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.txt', delete=False) as txt_file:
+                txt_file.write(text)
+                txt_path = txt_file.name
             with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as temp_file:
                 temp_path = temp_file.name
-            
-            # Run espeak
-            result = subprocess.run([
-                "espeak", "-w", temp_path, text
-            ], capture_output=True, text=True, timeout=30)
-            
-            if result.returncode == 0 and os.path.exists(temp_path):
-                audio, _ = self.audio_processor.load_audio(temp_path)
-                os.unlink(temp_path)
-                return audio
-            
-            return None
-            
+
+            try:
+                wpm = int(np.clip(165 * float(speaking_rate), 100, 210))
+                result = subprocess.run([
+                    "espeak", "-s", str(wpm), "-w", temp_path, "-f", txt_path
+                ], capture_output=True, text=True, timeout=30)
+
+                if result.returncode == 0 and os.path.exists(temp_path):
+                    audio, _ = self.audio_processor.load_audio(temp_path)
+                    return audio
+                return None
+            finally:
+                for p in (txt_path, temp_path):
+                    try:
+                        os.unlink(p)
+                    except Exception:
+                        pass
+
         except Exception as e:
             logger.warning(f"espeak error: {e}")
             return None
@@ -291,35 +471,42 @@ class PiperTTSProvider:
         return self.available_voices.copy()
     
     def is_available(self) -> bool:
-        """Check if TTS is available."""
-        # Check for Piper
+        """Check if any TTS backend (Kokoro, Piper, or system) is available."""
+        import shutil
+
         try:
-            result = subprocess.run(["piper", "--help"], 
-                                  capture_output=True, timeout=5)
-            if result.returncode == 0:
-                return True
-        except:
+            import kokoro  # type: ignore # noqa: F401
+            return True
+        except ImportError:
             pass
-        
-        # Check for system TTS
-        if os.name == 'nt':
+
+        if (self.kokoro_path / "kokoro-v1.0.onnx").exists():
             try:
-                import win32com.client
+                import kokoro_onnx  # type: ignore # noqa: F401
                 return True
             except ImportError:
                 pass
-        
-        elif os.name == 'posix':
+
+        try:
+            import piper.voice  # type: ignore # noqa: F401
+            if any(Path(p).exists() for p in self.available_voices.values()):
+                return True
+        except ImportError:
+            pass
+
+        if shutil.which("piper") is not None:
+            return True
+
+        if os.name == "nt":
             try:
-                # Check for say (macOS) or espeak (Linux)
-                for cmd in ["say", "espeak"]:
-                    result = subprocess.run([cmd, "--help"], 
-                                          capture_output=True, timeout=5)
-                    if result.returncode == 0:
-                        return True
-            except:
-                pass
-        
+                import win32com.client  # noqa: F401
+                return True
+            except ImportError:
+                return False
+
+        if os.name == "posix":
+            return shutil.which("say") is not None or shutil.which("espeak") is not None
+
         return False
 
 
@@ -344,10 +531,15 @@ class TextToSpeechPipeline:
         # Synthesize
         result = self.provider.synthesize(text, voice, speaking_rate=profile.rate)
         
-        # Apply post-processing if needed
+        # Apply post-processing without double-stretching native rates or distorting neural pitch
         if result.success and self.config.emotion_adaptive:
-            result.audio = self._apply_emotion_processing(result.audio, emotion)
-        
+            result.audio = self._apply_emotion_processing(
+                result.audio,
+                emotion,
+                rate_already_applied=bool(getattr(result, "rate_applied_natively", False)),
+                preserve_pitch=bool(getattr(result, "preserve_pitch", False)),
+            )
+
         return result
 
     def synthesize_stream(self, text: str, emotion: Optional[str] = None):
@@ -435,13 +627,25 @@ class TextToSpeechPipeline:
         later_max = max(40, self.config.stream_chunk_chars)
         return split_for_streaming(text, first_max=first_max, later_max=later_max)
     
-    def _apply_emotion_processing(self, audio: np.ndarray, emotion: Optional[str]) -> np.ndarray:
-        """Apply care-first emotion-adaptive rate, pitch, and volume."""
+    def _apply_emotion_processing(
+        self,
+        audio: np.ndarray,
+        emotion: Optional[str],
+        rate_already_applied: bool = False,
+        preserve_pitch: bool = False,
+    ) -> np.ndarray:
+        """Apply care-first emotion-adaptive prosody without double-resampling."""
         if not emotion or len(audio) == 0:
             return audio
         try:
             profile = get_speech_profile(emotion)
-            return apply_speech_profile(audio, self.provider.audio_processor.sample_rate, profile)
+            return apply_speech_profile(
+                audio,
+                self.provider.audio_processor.sample_rate,
+                profile,
+                rate_already_applied=rate_already_applied,
+                preserve_pitch=preserve_pitch,
+            )
         except Exception as e:
             logger.warning(f"Emotion processing failed: {e}")
             return audio

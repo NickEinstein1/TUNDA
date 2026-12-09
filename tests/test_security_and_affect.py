@@ -140,3 +140,87 @@ def test_turn_control_registry_unit():
     assert ev2.is_set() is False
     assert reg.cancel_turn("c1") is True
     assert ev2.is_set() is True
+
+
+def test_security_redacts_logs_blocks_traversal_and_enforces_headers(monkeypatch, tmp_path):
+    import logging
+    from fastapi.testclient import TestClient
+    import app as web_app
+    from src.memory.conversation import ConversationMemory
+    from src.memory.vector import VectorMemory
+    from src.speech.synthesis import PiperTTSProvider
+    from src.utils.tracing import log_event
+
+    # 1. Structured event logs never leak raw transcript text
+    captured = []
+
+    class CapHandler(logging.Handler):
+        def emit(self, record):
+            captured.append(record.getMessage())
+
+    test_logger = logging.getLogger("tunda.security.audit")
+    test_logger.setLevel(logging.INFO)
+    h = CapHandler()
+    test_logger.addHandler(h)
+    try:
+        log_event(test_logger, "web_text_received", "trace123", client_id="c1", text="super-private-secret-771")
+    finally:
+        test_logger.removeHandler(h)
+
+    assert len(captured) == 1
+    assert "super-private-secret-771" not in captured[0]
+    assert "text_chars" in captured[0]
+
+    # 2. Piper voice resolution blocks path traversal outside models/piper_voices
+    tts = PiperTTSProvider()
+    tts.voices_path = tmp_path / "piper_voices"
+    tts.voices_path.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside.onnx"
+    outside.write_bytes(b"fake")
+    assert tts._resolve_piper_model_path(str(outside)) is None
+    assert tts._resolve_piper_model_path("../outside.onnx") is None
+
+    # 3. VectorMemory.lock() clears pending items and returns nothing while locked
+    vm = VectorMemory.__new__(VectorMemory)
+    vm.enabled = True
+    vm.collection = object()
+    vm.pending = [("secret", {}, "id1")]
+    vm.pending_lock = threading.Lock()
+    vm.encrypt_enabled = True
+    vm._fernet = Fernet(Fernet.generate_key())
+    vm._locked = False
+    vm.lock()
+    assert vm.is_locked() is True
+    assert vm.pending == []
+    assert vm.retrieve_relevant("secret") == []
+
+    # 4. Security headers, clinician opt-in gate, and vault rate-limiting on HTTP endpoints
+    mem = ConversationMemory(conversation_file=str(tmp_path / "sec_conv.json"))
+    mem.start_new_session("s_sec")
+    mem.set_persist_consent(True)
+    mem.add_remembered_fact("Private note", category="note")
+    monkeypatch.setattr(web_app, "conversation_memory", mem)
+    monkeypatch.setattr(web_app, "client_memories", {})
+    monkeypatch.setattr(web_app, "init_components", lambda *a, **kw: None)
+    web_app.vault_rate_limiter._hits.clear()
+
+    with TestClient(web_app.app) as client:
+        r_health = client.get("/health")
+        assert r_health.headers.get("X-Content-Type-Options") == "nosniff"
+        assert r_health.headers.get("X-Frame-Options") == "DENY"
+        assert r_health.headers.get("Referrer-Policy") == "no-referrer"
+
+        # Clinician export must return empty/disabled unless user opted in
+        r_exp = client.get("/api/clinician/export")
+        assert r_exp.status_code == 200
+        assert r_exp.json()["enabled"] is False
+        assert r_exp.json()["approved_facts"] == []
+
+        # Lock vault and hit brute-force rate limit (> 8 attempts/min)
+        mem.unlock_with_passphrase("initial-secret")
+        mem.lock_vault()
+        statuses = [
+            client.post("/api/memory/vault/unlock", json={"passphrase": f"guess-{i}"}).status_code
+            for i in range(10)
+        ]
+        assert 429 in statuses

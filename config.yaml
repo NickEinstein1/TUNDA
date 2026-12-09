@@ -131,8 +131,9 @@ personality:
 
 # Text-to-Speech
 text_to_speech:
-  provider: "system"  # system, piper, coqui (system is most compatible)
+  provider: "auto"  # auto (kokoro -> piper -> system), kokoro, piper, system
   voice_model: "default"
+  kokoro_voice: "af_heart"
   speaking_rate: 1.0
   pitch_adjustment: 0.0
   volume: 0.8

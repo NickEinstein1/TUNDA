@@ -98,20 +98,30 @@ def apply_speech_profile(
     audio: np.ndarray,
     sample_rate: int,
     profile: SpeechProfile,
+    rate_already_applied: bool = False,
+    preserve_pitch: bool = False,
 ) -> np.ndarray:
-    """Apply rate, pitch, and volume to a waveform (numpy-only, testable)."""
+    """Apply rate, pitch, and volume to a waveform (numpy-only, testable).
+
+    When ``rate_already_applied`` is True (e.g. the TTS backend natively applied
+    ``speaking_rate`` / ``length_scale``), skip waveform time-stretching to avoid
+    double-resampling distortion. When ``preserve_pitch`` is True, keep the
+    neural voice's natural fundamental frequency intact.
+    """
     if audio is None or len(audio) == 0:
         return audio
 
     out = np.asarray(audio, dtype=np.float32)
 
-    rate = float(np.clip(profile.rate, 0.5, 1.4))
-    if abs(rate - 1.0) > 0.01:
-        out = _resample(out, 1.0 / rate)
+    if not rate_already_applied:
+        rate = float(np.clip(profile.rate, 0.5, 1.4))
+        if abs(rate - 1.0) > 0.01:
+            out = _resample(out, 1.0 / rate)
 
-    pitch = float(np.clip(profile.pitch, 0.7, 1.3))
-    if abs(pitch - 1.0) > 0.01:
-        out = _shift_pitch(out, sample_rate, pitch)
+    if not preserve_pitch:
+        pitch = float(np.clip(profile.pitch, 0.7, 1.3))
+        if abs(pitch - 1.0) > 0.01:
+            out = _shift_pitch(out, sample_rate, pitch)
 
     volume = float(np.clip(profile.volume, 0.2, 1.0))
     out = np.clip(out * volume, -1.0, 1.0)

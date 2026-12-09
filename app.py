@@ -37,6 +37,7 @@ from src.speech.synthesis import TextToSpeechPipeline
 from src.speech.voice import speech_settings_for
 from src.speech.stream import float_to_wav_bytes, wav_bytes_to_float
 from src.memory.conversation import ConversationMemory
+from src.memory.crypto import derive_key_from_passphrase
 from src.memory.vector import VectorMemory
 from src.server.security import (
     SlidingWindowRateLimiter,
@@ -96,18 +97,47 @@ async def lifespan(_app: FastAPI):
 # Create FastAPI app
 app = FastAPI(title="Empathic Voice Companion", version="1.0.0", lifespan=lifespan)
 
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=()")
+    return response
+
+
 # Health check endpoint for Render
 @app.post("/api/tts/stream")
 async def tts_stream(request: Request):
     """Stream WAV chunks; preserves grounding step pauses when provided."""
     if not tts_pipeline:
         return JSONResponse({"error": "tts_unavailable"}, status_code=503)
-    body = await request.json()
+    client_host = request.client.host if request.client else "http"
+    if not rate_limiter.allow(f"tts:{client_host}"):
+        return JSONResponse({"error": "rate_limited"}, status_code=429)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid_payload"}, status_code=400)
     text = (body.get("text") or "").strip()
     emotion = body.get("emotion")
     steps = body.get("steps")
     if not text and not steps:
         return JSONResponse({"error": "empty_text"}, status_code=400)
+    if text:
+        ok, err = validate_text_payload(text)
+        if not ok:
+            return JSONResponse({"error": err}, status_code=413)
+    if isinstance(steps, list):
+        if len(steps) > 20:
+            return JSONResponse({"error": "too_many_steps"}, status_code=413)
+        for s in steps:
+            if isinstance(s, dict) and len(str(s.get("text") or "")) > 500:
+                return JSONResponse({"error": "step_too_long"}, status_code=413)
 
     def generate():
         for event in tts_pipeline.iter_stream_events(text, emotion=emotion, steps=steps):
@@ -172,6 +202,7 @@ rate_limiter = SlidingWindowRateLimiter(
     max_per_minute=int(config.get("api.max_requests_per_minute", 60) or 60),
     enabled=bool(config.get("api.rate_limiting", True)),
 )
+vault_rate_limiter = SlidingWindowRateLimiter(max_per_minute=8, enabled=True)
 text_emotion_classifier = TextEmotionClassifier()
 client_memories: Dict[str, ConversationMemory] = {}
 client_memories_lock = threading.Lock()
@@ -282,6 +313,14 @@ async def get_clinician_trends():
     return conversation_memory.clinician_trend_view()
 
 
+@app.get("/api/clinician/export")
+async def export_clinician_summary(client_id: Optional[str] = None):
+    mem = client_memories.get(client_id) if client_id else conversation_memory
+    if not mem:
+        return {"enabled": False, "includes_transcripts": False, "days": [], "helpful_tools": [], "approved_facts": []}
+    return mem.clinician_export()
+
+
 @app.post("/api/memory/wipe")
 async def wipe_memory():
     if not conversation_memory:
@@ -302,6 +341,47 @@ async def get_memory_status():
     return status
 
 
+@app.get("/api/memory/vault/status")
+async def get_vault_status():
+    if not conversation_memory:
+        return {"available": False, "locked": False}
+    return {"available": True, **conversation_memory.vault_status()}
+
+
+@app.post("/api/memory/vault/unlock")
+async def unlock_vault(request: Request):
+    if not conversation_memory:
+        return JSONResponse({"unlocked": False, "error": "memory_unavailable"}, status_code=503)
+    client_host = request.client.host if request.client else "http"
+    if not vault_rate_limiter.allow(f"vault:{client_host}"):
+        return JSONResponse({"unlocked": False, "error": "rate_limited"}, status_code=429)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"unlocked": False, "error": "invalid_json"}, status_code=400)
+    passphrase = str(body.get("passphrase", "")) if isinstance(body, dict) else ""
+    res = conversation_memory.unlock_with_passphrase(passphrase)
+    if not res.get("unlocked"):
+        code = 401 if res.get("error") == "invalid_passphrase" else 400
+        return JSONResponse(res, status_code=code)
+    if vector_memory is not None and hasattr(vector_memory, "set_key"):
+        try:
+            vector_memory.set_key(derive_key_from_passphrase(passphrase.strip()))
+        except Exception:
+            pass
+    return res
+
+
+@app.post("/api/memory/vault/lock")
+async def lock_vault():
+    if not conversation_memory:
+        return JSONResponse({"locked": False, "error": "memory_unavailable"}, status_code=503)
+    res = conversation_memory.lock_vault()
+    if vector_memory is not None and hasattr(vector_memory, "lock"):
+        vector_memory.lock()
+    return res
+
+
 @app.get("/api/memory/facts")
 async def get_memory_facts(client_id: Optional[str] = None):
     mem = client_memories.get(client_id) if client_id else conversation_memory
@@ -312,8 +392,13 @@ async def get_memory_facts(client_id: Optional[str] = None):
 
 @app.post("/api/memory/facts")
 async def add_memory_fact(request: Request, client_id: Optional[str] = None):
-    body = await request.json()
-    mem = get_client_memory(client_id) if client_id else conversation_memory
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid_payload"}, status_code=400)
+    mem = client_memories.get(client_id) if client_id else conversation_memory
     if not mem:
         return JSONResponse({"error": "memory_unavailable"}, status_code=503)
     fact = mem.add_remembered_fact(body.get("text", ""), category=body.get("category", "note"))
@@ -402,7 +487,26 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
     try:
         while True:
             data = await websocket.receive_text()
-            message = json.loads(data)
+            if len(data) > 9_000_000:
+                await manager.send_message(client_id, {
+                    "type": "error",
+                    "message": "Incoming message exceeds maximum allowed payload size.",
+                })
+                continue
+            try:
+                message = json.loads(data)
+            except json.JSONDecodeError:
+                await manager.send_message(client_id, {
+                    "type": "error",
+                    "message": "Invalid JSON message format.",
+                })
+                continue
+            if not isinstance(message, dict):
+                await manager.send_message(client_id, {
+                    "type": "error",
+                    "message": "WebSocket payload must be a JSON object.",
+                })
+                continue
             msg_type = message.get("type")
             if msg_type in {"text_input", "audio_input"}:
                 task = asyncio.create_task(handle_websocket_message(client_id, message))
@@ -453,6 +557,8 @@ async def handle_websocket_message(client_id: str, message: dict):
         await handle_add_memory_fact(client_id, message)
     elif message_type == "delete_memory_fact":
         await handle_delete_memory_fact(client_id, message)
+    elif message_type == "grounding_feedback":
+        await handle_grounding_feedback(client_id, message)
     else:
         await manager.send_message(client_id, {
             "type": "error",
@@ -953,6 +1059,23 @@ async def handle_delete_memory_fact(client_id: str, message: dict):
         "type": "memory_facts",
         "deleted": removed,
         "facts": client_mem.list_remembered_facts(),
+    })
+
+
+async def handle_grounding_feedback(client_id: str, message: dict):
+    client_mem = get_client_memory(client_id)
+    if not client_mem:
+        return
+    res = client_mem.record_grounding_feedback(
+        tool_id=str(message.get("tool_id") or ""),
+        helpful=bool(message.get("helpful", False)),
+        title=str(message.get("title") or ""),
+    )
+    await manager.send_message(client_id, {
+        "type": "grounding_feedback_ack",
+        "tool_id": res.get("tool_id"),
+        "helpful": res.get("helpful"),
+        "facts": res.get("facts", []),
     })
 
 

@@ -6,7 +6,7 @@ import logging
 import re
 from typing import Dict, List, Optional, Tuple
 
-from .types import EmotionPrediction
+from .types import EmotionPrediction, compute_valence_arousal_dominance
 
 logger = logging.getLogger(__name__)
 
@@ -165,11 +165,15 @@ class TextEmotionClassifier:
         non_neutral_total = sum(v for k, v in scores.items() if k != "neutral")
         if non_neutral_total <= 0.15:
             probs = {e: (0.8 if e == "neutral" else 0.04) for e in _SUPPORTED}
+            v, a, d = compute_valence_arousal_dominance(probs, "neutral")
             return EmotionPrediction(
                 emotion="neutral",
                 confidence=0.55,
                 probabilities=probs,
                 features_used=len(raw_tokens),
+                valence=v,
+                arousal=a,
+                dominance=d,
             )
 
         best_emotion = max((k for k in _SUPPORTED if k != "neutral"), key=lambda k: scores[k])
@@ -177,9 +181,13 @@ class TextEmotionClassifier:
         total = sum(scores.values()) or 1.0
         probs = {e: round(scores[e] / total, 4) for e in _SUPPORTED}
         confidence = min(0.92, max(0.35, 0.35 + best_score * 0.38))
+        v, a, d = compute_valence_arousal_dominance(probs, best_emotion)
         return EmotionPrediction(
             emotion=best_emotion,
             confidence=round(float(confidence), 4),
             probabilities=probs,
             features_used=len(raw_tokens),
+            valence=v,
+            arousal=a,
+            dominance=d,
         )

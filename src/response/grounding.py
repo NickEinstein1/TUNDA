@@ -118,6 +118,8 @@ def select_grounding(
     user_text: str,
     emotion: Optional[str] = None,
     interaction_mode: Optional[str] = None,
+    preferred_tool: Optional[str] = None,
+    avoid_tools: Optional[List[str]] = None,
 ) -> Optional[GroundingScript]:
     if not should_offer_grounding(user_text, emotion, interaction_mode):
         return None
@@ -128,8 +130,10 @@ def select_grounding(
         return _SCRIPTS["54321"]
     if re.search(r"\b(name (the |this )?feeling|what am i feeling)\b", text):
         return _SCRIPTS["name"]
-    if _PANIC.search(user_text or ""):
+    if preferred_tool and preferred_tool in _SCRIPTS and preferred_tool not in (avoid_tools or []):
+        return _SCRIPTS[preferred_tool]
+    if _PANIC.search(user_text or "") and "box" not in (avoid_tools or []):
         return _SCRIPTS["box"]
-    keys = ["orient", "54321", "name", "box"]
+    keys = [k for k in ("orient", "54321", "name", "box") if k not in (avoid_tools or [])] or ["orient", "54321", "name", "box"]
     digest = hashlib.sha256((user_text or "ground").encode("utf-8")).digest()
     return _SCRIPTS[keys[digest[0] % len(keys)]]

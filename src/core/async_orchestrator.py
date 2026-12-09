@@ -7,7 +7,10 @@ import logging
 import threading
 import time
 import numpy as np
-import pyaudio
+try:
+    import pyaudio
+except ImportError:  # pragma: no cover - optional on headless servers
+    pyaudio = None
 import collections
 
 from ..utils.audio import AudioProcessor
@@ -16,6 +19,7 @@ from ..emotion.fusion import EmotionFusion
 from ..speech.recognition import SpeechRecognitionPipeline
 from ..response.generator import EmpathicResponseGenerator, ResponseContext
 from ..speech.synthesis import TextToSpeechPipeline
+from ..speech.vad import TurnTakingVAD
 from ..memory.vector import VectorMemory
 from ..memory.conversation import ConversationMemory
 from ..utils.config import config
@@ -39,7 +43,7 @@ class AsyncStreamOrchestrator:
         self.memory = VectorMemory()
         self.conversation_memory = ConversationMemory() if self.config.memory.enabled else None
 
-        self.pyaudio_instance = pyaudio.PyAudio()
+        self.pyaudio_instance = pyaudio.PyAudio() if pyaudio is not None else None
         self.input_stream = None
         self.sample_rate = self.config.audio.sample_rate
         self.chunk_size = self.config.audio.chunk_size
@@ -52,6 +56,14 @@ class AsyncStreamOrchestrator:
         self.silence_threshold_chunks = int(self.config.audio.silence_duration * self.sample_rate / self.chunk_size)
         self.min_speech_seconds = self.config.get("audio.min_speech_seconds", 0.3)
         self.max_segment_seconds = self.config.get("audio.max_segment_seconds", 20.0)
+        self.turn_vad = TurnTakingVAD(
+            sample_rate=self.sample_rate,
+            base_noise_rms=float(self.silence_threshold),
+            min_speech_seconds=float(self.min_speech_seconds),
+            max_speech_seconds=float(self.max_segment_seconds),
+            default_silence_s=float(self.config.audio.silence_duration),
+            barge_in_multiplier=float(getattr(self.config.text_to_speech, "barge_in_energy_multiplier", 2.4)),
+        )
 
         self.transcription_queue = asyncio.Queue(maxsize=self.config.get("audio.queue_maxsize", 10))
         self.synthesis_queue = asyncio.Queue(maxsize=self.config.get("audio.queue_maxsize", 10))
@@ -101,7 +113,8 @@ class AsyncStreamOrchestrator:
         for task in [self.process_task, self.speak_task]:
             if task:
                 task.cancel()
-        self.pyaudio_instance.terminate()
+        if self.pyaudio_instance:
+            self.pyaudio_instance.terminate()
         logger.info("Async orchestrator stopped.")
 
     def stop_sync(self):
@@ -116,31 +129,17 @@ class AsyncStreamOrchestrator:
             return (None, pyaudio.paComplete)
         audio_chunk = np.frombuffer(in_data, dtype=np.float32)
         rms = self.audio_processor.calculate_rms(audio_chunk)
-        self._maybe_barge_in(rms)
-        if rms > self.silence_threshold:
-            self.is_speaking = True
-            self.silence_counter = 0
-            self.speech_buffer.append(audio_chunk)
-        else:
-            if self.is_speaking:
-                self.silence_counter += 1
-                self.speech_buffer.append(audio_chunk)
-                if self.silence_counter > self.silence_threshold_chunks:
-                    full_audio = np.concatenate(self.speech_buffer)
-                    if len(full_audio) / self.sample_rate >= self.min_speech_seconds:
-                        if self.loop:
-                            self.loop.call_soon_threadsafe(self._enqueue_audio, full_audio)
-                    self.speech_buffer = []
-                    self.is_speaking = False
-                    self.silence_counter = 0
-        if self.is_speaking:
-            if len(self.speech_buffer) * self.chunk_size / self.sample_rate > self.max_segment_seconds:
-                full_audio = np.concatenate(self.speech_buffer)
-                if self.loop:
-                    self.loop.call_soon_threadsafe(self._enqueue_audio, full_audio)
-                self.speech_buffer = []
-                self.is_speaking = False
-                self.silence_counter = 0
+
+        decision = self.turn_vad.process_chunk(
+            audio_chunk,
+            is_assistant_speaking=self.tts_playing,
+        )
+        self.is_speaking = self.turn_vad.is_speaking
+        if decision.barge_in:
+            self._maybe_barge_in(rms)
+
+        if decision.utterance_ended and decision.audio is not None and self.loop:
+            self.loop.call_soon_threadsafe(self._enqueue_audio, decision.audio)
 
         return (in_data, pyaudio.paContinue)
 

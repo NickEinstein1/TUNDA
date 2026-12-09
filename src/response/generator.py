@@ -314,7 +314,11 @@ class EmpathicResponseGenerator:
                 )
             self._apply_interaction_mode(context)
             grounding_script = select_grounding(
-                context.user_text, context.emotion, context.interaction_mode
+                context.user_text,
+                context.emotion,
+                context.interaction_mode,
+                preferred_tool=context.user_preferences.get("preferred_grounding_tool"),
+                avoid_tools=context.user_preferences.get("avoid_grounding_tools"),
             )
             clinic = self._resolve_clinic_profile(context)
             llm_online = self.is_llm_available()
@@ -386,7 +390,11 @@ class EmpathicResponseGenerator:
                 return
             self._apply_interaction_mode(context)
             grounding_script = select_grounding(
-                context.user_text, context.emotion, context.interaction_mode
+                context.user_text,
+                context.emotion,
+                context.interaction_mode,
+                preferred_tool=context.user_preferences.get("preferred_grounding_tool"),
+                avoid_tools=context.user_preferences.get("avoid_grounding_tools"),
             )
             if grounding_script:
                 yield grounding_script.spoken_text()
@@ -458,7 +466,11 @@ class EmpathicResponseGenerator:
 
             self._apply_interaction_mode(context)
             grounding_script = select_grounding(
-                context.user_text, context.emotion, context.interaction_mode
+                context.user_text,
+                context.emotion,
+                context.interaction_mode,
+                preferred_tool=context.user_preferences.get("preferred_grounding_tool"),
+                avoid_tools=context.user_preferences.get("avoid_grounding_tools"),
             )
             clinic = self._resolve_clinic_profile(context)
             llm_online = self.is_llm_available()
